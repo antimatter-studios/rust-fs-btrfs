@@ -1241,6 +1241,15 @@ os.close(fd)' "$1"
 # log and names any change missing from it, rather than finding nothing
 # to replay.
 # ---------------------------------------------------------------------
+# Emit a finite yes-style payload: yes | head terminates yes with SIGPIPE,
+# which aborts this script under pipefail despite writing the right bytes.
+repeat_bytes() {
+    python3 -c 'import sys
+pattern = (sys.argv[1] + "\n").encode()
+size = int(sys.argv[2])
+sys.stdout.buffer.write((pattern * (size // len(pattern) + 1))[:size])' "$1" "$2"
+}
+
 build_dirtylog_replay() {
     local img="$WORK/btrfs-dirty-log-replay.img" copy="$WORK/btrfs-dirty-log-replay-copy.img"
     local log_root
@@ -1248,12 +1257,12 @@ build_dirtylog_replay() {
     truncate -s 256M "$img"
     mkfs.btrfs -f "$img" >/dev/null
     mount -o loop,commit=300 "$img" "$MNT"
-    yes 'committed big' | head -c 262144 > "$MNT/big.bin"
-    yes 'committed grow' | head -c 8192 > "$MNT/grow.bin"
-    yes 'committed shrink' | head -c 65536 > "$MNT/shrink.bin"
+    repeat_bytes 'committed big' 262144 > "$MNT/big.bin"
+    repeat_bytes 'committed grow' 8192 > "$MNT/grow.bin"
+    repeat_bytes 'committed shrink' 65536 > "$MNT/shrink.bin"
     mkdir "$MNT/d"
     printf 'kept\n' > "$MNT/d/keep.txt"
-    yes 'committed gone' | head -c 12288 > "$MNT/d/gone.bin"
+    repeat_bytes 'committed gone' 12288 > "$MNT/d/gone.bin"
     printf 'renamed\n' > "$MNT/d/old-name.txt"
     sync
 
@@ -1262,12 +1271,12 @@ build_dirtylog_replay() {
     printf 'fresh\n' > "$MNT/d/fresh.txt"
     fsync_path "$MNT/d/fresh.txt"
     fsync_path "$MNT/d"
-    yes 'FSYNCED BIG' | head -c 4096 |
+    repeat_bytes 'FSYNCED BIG' 4096 |
         dd of="$MNT/big.bin" bs=4096 seek=16 conv=notrunc status=none
     fsync_path "$MNT/big.bin"
-    yes 'created new' | head -c 131072 > "$MNT/new.bin"
+    repeat_bytes 'created new' 131072 > "$MNT/new.bin"
     fsync_path "$MNT/new.bin"
-    yes 'appended grow' | head -c 8192 >> "$MNT/grow.bin"
+    repeat_bytes 'appended grow' 8192 >> "$MNT/grow.bin"
     fsync_path "$MNT/grow.bin"
     truncate -s 10000 "$MNT/shrink.bin"
     fsync_path "$MNT/shrink.bin"
