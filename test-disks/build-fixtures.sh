@@ -123,6 +123,7 @@ artefacts_for() {
             ;;
         dirtylog)
             echo dirtylog/btrfs-dirty-log.img
+            echo dirtylog/btrfs-dirty-log-replay.img
             ;;
         cli)
             echo cli/btrfs-cli.img; echo cli/btrfs-cli.superdump; echo cli/btrfs-cli.manifest

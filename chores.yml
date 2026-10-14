@@ -453,6 +453,8 @@ tasks:
       # a log tree the kernel has not replayed; its own directory, like
       # the snapshot, because every other reader refuses it on purpose
       - test-disks/dirtylog/btrfs-dirty-log.img
+      # and one whose log holds data and names for a replay to fold in
+      - test-disks/dirtylog/btrfs-dirty-log-replay.img
       # the volume the command-line tools are tested against, labelled
       # CLITEST, with a manifest of what the kernel wrote into it
       - test-disks/cli/btrfs-cli.img
