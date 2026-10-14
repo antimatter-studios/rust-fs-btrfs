@@ -1203,6 +1203,88 @@ build_dirtylog() {
     mv -f "$OUT/dirtylog/btrfs-dirty-log.img.partial" "$OUT/dirtylog/btrfs-dirty-log.img"
     rm -f "$copy" "$WORK/dirty-log.super"
     note "built btrfs-dirty-log (log_root $log_root)"
+    build_dirtylog_replay
+}
+
+# fsync_path <path> — fsync one file or directory, and nothing else.
+#
+# Not `sync`, which commits the whole filesystem and would empty the log
+# this recipe exists to fill; not `dd conv=fsync`, which cannot open a
+# directory.
+fsync_path() {
+    python3 -c 'import os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY)
+os.fsync(fd)
+os.close(fd)' "$1"
+}
+
+# ---------------------------------------------------------------------
+# dirtylog/btrfs-dirty-log-replay — a log tree holding every kind of
+# change a replay folds back in (#266): data and names.
+#
+# Committed by a sync, then changed and made durable by fsyncs alone, the
+# image copied while mounted as `build_dirtylog` does:
+#
+# - big.bin, 256 KiB: 4 KiB overwritten in the middle, so the log holds
+#   one new extent inside a committed one that replay has to split;
+# - new.bin: created with 128 KiB, a new extent and its checksums;
+# - grow.bin: 8 KiB appended to 8 KiB, a new extent after a committed one;
+# - shrink.bin: 64 KiB truncated to 10000 bytes;
+# - d/: gone.bin removed (its last name, so its data goes too),
+#   old-name.txt renamed to new-name.txt, fresh.txt created and fsynced,
+#   and then the directory fsynced, so the log holds its names and the
+#   index ranges they speak for.
+#
+# The directory goes first: if any fsync here fell back to a full commit,
+# everything logged before it would be committed instead, and the
+# data changes after it would still be in the log. The test reads the
+# log and names any change missing from it, rather than finding nothing
+# to replay.
+# ---------------------------------------------------------------------
+build_dirtylog_replay() {
+    local img="$WORK/btrfs-dirty-log-replay.img" copy="$WORK/btrfs-dirty-log-replay-copy.img"
+    local log_root
+    rm -f "$img" "$copy"
+    truncate -s 256M "$img"
+    mkfs.btrfs -f "$img" >/dev/null
+    mount -o loop,commit=300 "$img" "$MNT"
+    yes 'committed big' | head -c 262144 > "$MNT/big.bin"
+    yes 'committed grow' | head -c 8192 > "$MNT/grow.bin"
+    yes 'committed shrink' | head -c 65536 > "$MNT/shrink.bin"
+    mkdir "$MNT/d"
+    printf 'kept\n' > "$MNT/d/keep.txt"
+    yes 'committed gone' | head -c 12288 > "$MNT/d/gone.bin"
+    printf 'renamed\n' > "$MNT/d/old-name.txt"
+    sync
+
+    rm "$MNT/d/gone.bin"
+    mv "$MNT/d/old-name.txt" "$MNT/d/new-name.txt"
+    printf 'fresh\n' > "$MNT/d/fresh.txt"
+    fsync_path "$MNT/d/fresh.txt"
+    fsync_path "$MNT/d"
+    yes 'FSYNCED BIG' | head -c 4096 |
+        dd of="$MNT/big.bin" bs=4096 seek=16 conv=notrunc status=none
+    fsync_path "$MNT/big.bin"
+    yes 'created new' | head -c 131072 > "$MNT/new.bin"
+    fsync_path "$MNT/new.bin"
+    yes 'appended grow' | head -c 8192 >> "$MNT/grow.bin"
+    fsync_path "$MNT/grow.bin"
+    truncate -s 10000 "$MNT/shrink.bin"
+    fsync_path "$MNT/shrink.bin"
+
+    cp --sparse=always "$img" "$copy"
+    umount "$MNT"
+    rm -f "$img"
+    log_root=$(btrfs inspect-internal dump-super "$copy" | awk '$1 == "log_root" { print $2 }')
+    if [ -z "$log_root" ] || [ "$log_root" = 0 ]; then
+        echo "guest-build-images: the dirty-log replay image has log_root '${log_root}' — the fsyncs did not leave a log tree" >&2
+        exit 1
+    fi
+    cp --sparse=always "$copy" "$OUT/dirtylog/btrfs-dirty-log-replay.img.partial"
+    mv -f "$OUT/dirtylog/btrfs-dirty-log-replay.img.partial" \
+        "$OUT/dirtylog/btrfs-dirty-log-replay.img"
+    rm -f "$copy"
+    note "built btrfs-dirty-log-replay (log_root $log_root)"
 }
 
 # ---------------------------------------------------------------------

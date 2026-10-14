@@ -1,22 +1,32 @@
-//! An unreplayed log tree, read by this crate and judged by the kernel's
-//! own replay of it (#266, first slice).
+//! An unreplayed log tree, read and replayed by this crate and judged by
+//! the kernel's own replay of it (#266).
 //!
-//! The fixture (`chore fixtures dirtylog`) holds a log tree the kernel
-//! wrote on `fsync` and never replayed: `durable.txt` overwritten and
-//! `fsynced.txt` created after the last commit. The oracle is the kernel
-//! mounting a copy read-write, which replays the log, and reporting each
-//! file's size and contents. What this crate reads out of the log must be
-//! what the kernel's replay produced, and the committed trees, read with
-//! the log ignored, must still be the state before the `fsync`s.
+//! The fixtures (`chore fixtures dirtylog`) hold log trees the kernel
+//! wrote on `fsync` and never replayed. The first has `durable.txt`
+//! overwritten and `fsynced.txt` created after the last commit; the
+//! second has data overwritten inside a committed extent, a file created,
+//! one appended to, one truncated, and a directory whose names were
+//! removed, renamed and added. The oracle is the kernel mounting a copy
+//! read-write, which replays the log. What this crate reads out of the
+//! log must be what the kernel's replay produced, and a copy this crate
+//! replays must be what the kernel's is: every path, type, mode, size,
+//! link count and file modification time, the contents of every file as
+//! the kernel reads them back, and `btrfs check` clean on both.
 
 use fs_btrfs::fs::Filesystem;
-use fs_btrfs::log_tree::LoggedTree;
-use fs_btrfs_test_support::{fixture, guest_kernel_write_ok, temp_path};
-use fs_core::{BlockRead, FileDevice};
-use std::path::PathBuf;
+use fs_btrfs::log_tree::{LoggedTree, DIR_LOG_INDEX_KEY};
+use fs_btrfs::Error;
+use fs_btrfs_test_support::{
+    assert_btrfs_check_clean, fixture, guest_kernel_read_ok, guest_kernel_report,
+    guest_kernel_write_ok, temp_path,
+};
+use fs_core::{BlockDevice, BlockRead, FileDevice};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const DIRTY_LOG_FIXTURE: &str = "dirtylog/btrfs-dirty-log.img";
+const REPLAY_FIXTURE: &str = "dirtylog/btrfs-dirty-log-replay.img";
 const COMMITTED: &[u8] = b"committed by a sync\n";
 
 #[test]
@@ -92,4 +102,160 @@ fn the_log_holds_what_the_kernels_replay_produces() {
             "{name}: the log read here differs from what the kernel's replay produced"
         );
     }
+}
+
+/// Every path's type, link count and size, and every regular file's
+/// modification time, as the kernel reports them for the mounted image.
+///
+/// A directory's times are left out: a name the replay removes moves its
+/// directory's times to the moment of the replay, in the kernel's replay
+/// as in this crate's, and the two replays happen at different moments.
+const STATS: &str = r#"
+cd "$MNT"
+find . -mindepth 1 -printf 'stat\t%P\t%y %n %s\n' | sort
+find . -mindepth 1 -type f -printf 'mtime\t%P\t%T@\n' | sort
+"#;
+
+/// `kind<TAB>path<TAB>value` lines, keyed by `(kind, path)`.
+fn parse(report: &str) -> BTreeMap<(String, String), String> {
+    report
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let kind = fields.next().unwrap_or_default().to_string();
+            let path = fields.next().unwrap_or_default().to_string();
+            let value = fields.next().unwrap_or_default().to_string();
+            ((kind, path), value)
+        })
+        .collect()
+}
+
+/// What the kernel sees in `image`: its report of every path, and the
+/// link counts, sizes and file times of [`STATS`].
+fn kernel_view(image: &Path, what: &str) -> BTreeMap<(String, String), String> {
+    let image = image.to_string_lossy();
+    let mut view = guest_kernel_report(&image, what);
+    view.extend(parse(&guest_kernel_read_ok(&image, what, STATS)));
+    view
+}
+
+/// Every key on which two views differ, with both values.
+fn differences(
+    ours: &BTreeMap<(String, String), String>,
+    theirs: &BTreeMap<(String, String), String>,
+) -> Vec<String> {
+    let mut keys: Vec<&(String, String)> = ours.keys().chain(theirs.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|k| ours.get(*k) != theirs.get(*k))
+        .map(|k| {
+            format!(
+                "{} {}: ours {:?}, the kernel's {:?}",
+                k.0,
+                k.1,
+                ours.get(k),
+                theirs.get(k)
+            )
+        })
+        .collect()
+}
+
+/// Replay a copy of `fixture_name` with the kernel and another with this
+/// crate, and require the two to be the same volume to the kernel.
+fn replays_as_the_kernel_does(fixture_name: &str, tag: &str) {
+    let image = fixture(fixture_name);
+
+    let theirs = PathBuf::from(temp_path!("{tag}-kernel-replay.img"));
+    std::fs::copy(&image, &theirs).expect("copying the fixture for the kernel to replay");
+    guest_kernel_write_ok(
+        &theirs.to_string_lossy(),
+        &format!("{tag}: kernel replay"),
+        "true",
+    );
+
+    let ours = PathBuf::from(temp_path!("{tag}-our-replay.img"));
+    std::fs::copy(&image, &ours).expect("copying the fixture for this crate to replay");
+    {
+        let dev = Arc::new(FileDevice::open_rw(&ours).expect("open the copy read-write"));
+        let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>)
+            .unwrap_or_else(|e| panic!("[{tag}] a read-write mount should replay the log: {e}"));
+        assert_eq!(
+            fs.superblock().log_root,
+            0,
+            "[{tag}] the mount replayed the log and still names one"
+        );
+    }
+    let reopened = Filesystem::mount(Arc::new(
+        FileDevice::open(&ours).expect("open the replayed copy"),
+    ) as Arc<dyn BlockRead>);
+    assert!(
+        !matches!(reopened, Err(Error::DirtyLog)),
+        "[{tag}] the replay was not committed: the copy still holds a log"
+    );
+
+    assert_btrfs_check_clean(&theirs, &format!("{tag}: the kernel's replay"));
+    assert_btrfs_check_clean(&ours, &format!("{tag}: this crate's replay"));
+    let theirs_view = kernel_view(&theirs, &format!("{tag}: the kernel's replay"));
+    let ours_view = kernel_view(&ours, &format!("{tag}: this crate's replay"));
+    let _ = std::fs::remove_file(&theirs);
+    let _ = std::fs::remove_file(&ours);
+    let differ = differences(&ours_view, &theirs_view);
+    assert!(
+        differ.is_empty(),
+        "[{tag}] the volume this crate replayed differs from the kernel's replay:\n{}",
+        differ.join("\n")
+    );
+}
+
+#[test]
+fn a_read_write_mount_replays_the_log_as_the_kernel_does() {
+    replays_as_the_kernel_does(DIRTY_LOG_FIXTURE, "dirtylog");
+}
+
+/// The second fixture's log, checked to hold each change its recipe made
+/// before the replay is judged: a fixture whose fsyncs fell back to a
+/// commit would hold nothing to replay, and pass for the wrong reason.
+#[test]
+fn a_log_of_data_and_names_replays_as_the_kernel_does() {
+    let image = fixture(REPLAY_FIXTURE);
+    {
+        let dev = Arc::new(FileDevice::open(&image).expect("open the fixture"));
+        let fs = Filesystem::mount_ignoring_log(dev as Arc<dyn BlockRead>)
+            .expect("a mount that ignores the log opens a volume with one");
+        let log = fs
+            .log()
+            .expect("read the log")
+            .expect("the log is not empty");
+        let top: &LoggedTree = log
+            .trees
+            .iter()
+            .find(|t| t.subvolume == 5)
+            .unwrap_or_else(|| panic!("no log tree for the top-level subvolume: {log:?}"));
+        let keys: Vec<String> = top
+            .items
+            .iter()
+            .map(|i| format!("({} {} {})", i.key.objectid, i.key.key_type, i.key.offset))
+            .collect();
+        for path in ["/big.bin", "/grow.bin", "/shrink.bin"] {
+            let ino = fs.lookup_path(path).unwrap().ino;
+            assert!(
+                top.inodes().contains(&ino),
+                "the log holds no inode item for {path} (inode {ino}): {keys:?}"
+            );
+        }
+        assert!(
+            top.inode_named(256, b"new.bin").is_some(),
+            "the log names no new.bin: {keys:?}"
+        );
+        let d = fs.lookup_path("/d").unwrap().ino;
+        assert!(
+            top.items
+                .iter()
+                .any(|i| i.key.objectid == d && i.key.key_type == DIR_LOG_INDEX_KEY),
+            "the log holds no index range for directory d (inode {d}): {keys:?}"
+        );
+    }
+    replays_as_the_kernel_does(REPLAY_FIXTURE, "dirtylog-replay");
 }
