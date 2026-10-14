@@ -177,7 +177,7 @@ fn a_created_subvolume_is_one_the_kernel_lists_and_uses() {
 cd "$MNT"
 btrfs subvolume list -p . | sed 's/^/list /'
 for s in made top/nested; do
-    btrfs subvolume show "$s" | sed -n "s|^[[:space:]]*\(UUID\|Subvolume ID\|Parent ID\|Flags\):[[:space:]]*|show $s \1=|p"
+    btrfs subvolume show "$s" | sed -En "s@^[[:space:]]*(UUID|Subvolume ID|Parent ID|Flags):[[:space:]]*@show $s \1=@p"
     echo "stat $s $(stat -c '%a %u %g' "$s") $(ls -A "$s" | wc -l)"
 done
 printf %s 'written by the kernel' > made/k.txt
