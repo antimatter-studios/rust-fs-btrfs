@@ -81,7 +81,11 @@ if [[ "${FLTH_GUEST:-}" != 1 && -f "$HARNESS/scripts/vm-session.sh" ]] &&
     # Not `exec`, and cargo is not exec'd either: the trap belongs to
     # this shell, which must outlive cargo to run it.
     # shellcheck disable=SC2016  # expanded by the inner shell
-    session=(bash -c '. "$1" || exit 1; shift; "$@"' fs-btrfs-test "$HARNESS/scripts/vm-session.sh")
+    # cargo's own status is written down before the session's EXIT trap
+    # runs, so a teardown failure can be told apart from a test failure.
+    cargo_status="$FS_BTRFS_TEST_TMPDIR/.cargo-status.$$"
+    rm -f "$cargo_status"
+    session=(bash -c '. "$1" || exit 1; status_file="$2"; shift 2; "$@"; rc=$?; echo "$rc" > "$status_file"; exit "$rc"' fs-btrfs-test "$HARNESS/scripts/vm-session.sh" "$cargo_status")
 fi
 
 # `--features cli` builds the command-line tools (the `rust-fs-btrfs`
@@ -90,4 +94,44 @@ fi
 #
 # The `+` form because an empty array is an unbound variable to bash
 # before 4.4, which is what macOS ships.
-${session[@]+"${session[@]}"} cargo test --features cli "$@"
+if [[ ${#session[@]} -eq 0 ]]; then
+    cargo test --features cli "$@"
+    exit
+fi
+
+rc=0
+"${session[@]}" cargo test --features cli "$@" || rc=$?
+[[ -f "$cargo_status" ]] || exit "$rc"
+cargo_rc="$(cat "$cargo_status")"
+rm -f "$cargo_status"
+
+# A TEARDOWN THAT LEFT THE VM RUNNING GETS ONE BOUNDED RECOVERY. A halt
+# that returned before the guest stopped (CI run 38732797449: every
+# oracle test passed, then "the VM is still running") is retried with
+# the steps the harness's own failure message names, in order: the
+# session's end again -- which leaves a VM another live invocation is
+# using alone -- then `vm.sh destroy`. Only a VM confirmed stopped lets
+# the run report cargo's status; a VM still running fails the run.
+if [[ "$rc" == "$cargo_rc" ]] && ! "$HARNESS/scripts/vm.sh" status >/dev/null 2>&1; then
+    exit "$rc"
+fi
+echo "test.sh: the harness session ended with status $rc (cargo: $cargo_rc); retrying the teardown." >&2
+# session-end's 0 is not proof of a stop: it is also its answer when
+# another live session owns the VM, which is then left running for it.
+if "$HARNESS/scripts/vm.sh" session-end "$$"; then
+    if "$HARNESS/scripts/vm.sh" status >/dev/null 2>&1; then
+        echo "test.sh: the VM is left running for another live session." >&2
+    else
+        echo "test.sh: teardown confirmed on retry." >&2
+    fi
+    exit "$cargo_rc"
+fi
+echo "test.sh: the retried halt left the VM running; destroying it." >&2
+if "$HARNESS/scripts/vm.sh" destroy; then
+    echo "test.sh: teardown confirmed by destroy." >&2
+    exit "$cargo_rc"
+fi
+echo "test.sh: TEARDOWN FAILED after retry and destroy -- the VM is still running." >&2
+"$HARNESS/scripts/vm.sh" status >&2 || true
+[[ "$cargo_rc" -ne 0 ]] && exit "$cargo_rc"
+exit 1
