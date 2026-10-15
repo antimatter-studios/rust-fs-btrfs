@@ -14,6 +14,7 @@
 //! the kernel reads them back, and `btrfs check` clean on both.
 
 use fs_btrfs::fs::Filesystem;
+use fs_btrfs::inode::{INODE_ITEM_KEY, INODE_REF_KEY};
 use fs_btrfs::log_tree::{LoggedTree, DIR_LOG_INDEX_KEY};
 use fs_btrfs::Error;
 use fs_btrfs_test_support::{
@@ -27,6 +28,7 @@ use std::sync::Arc;
 
 const DIRTY_LOG_FIXTURE: &str = "dirtylog/btrfs-dirty-log.img";
 const REPLAY_FIXTURE: &str = "dirtylog/btrfs-dirty-log-replay.img";
+const INODE_FIXTURE: &str = "dirtylog/btrfs-dirty-log-inode.img";
 const COMMITTED: &[u8] = b"committed by a sync\n";
 
 #[test]
@@ -258,4 +260,107 @@ fn a_log_of_data_and_names_replays_as_the_kernel_does() {
         );
     }
     replays_as_the_kernel_does(REPLAY_FIXTURE, "dirtylog-replay");
+}
+
+/// Prove this is a metadata-only recovery before asking mount_rw to
+/// replay it. Unchanged inode refs may be logged, but no data, checksum,
+/// xattr, directory entry or directory deletion range is permitted.
+#[test]
+fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
+    let image = fixture(INODE_FIXTURE);
+    let committed = Filesystem::mount_ignoring_log(Arc::new(
+        FileDevice::open(&image).expect("open inode-only fixture"),
+    ) as Arc<dyn BlockRead>)
+    .expect("read committed inode without replay");
+    let before = committed.lookup_path("/metadata-only").unwrap();
+    assert_eq!(
+        (before.mode, before.uid, before.gid, before.size),
+        (0o100600, 12345, 23456, 0)
+    );
+    let log = committed.log().unwrap().expect("a dirty inode-only log");
+    assert_eq!(
+        log.trees.len(),
+        1,
+        "only the top-level subvolume was changed"
+    );
+    let top = &log.trees[0];
+    assert_eq!(top.subvolume, 5);
+    assert!(
+        top.items
+            .iter()
+            .all(|item| matches!(item.key.key_type, INODE_ITEM_KEY | INODE_REF_KEY)),
+        "metadata-only fixture contains other records: {:?}",
+        top.items
+    );
+    for item in top
+        .items
+        .iter()
+        .filter(|item| item.key.key_type == INODE_REF_KEY)
+    {
+        assert_eq!((item.key.objectid, item.key.offset), (before.ino, 256));
+        assert_eq!(top.inode_named(256, b"metadata-only"), Some(before.ino));
+    }
+    let logged = top.inode(before.ino).unwrap().expect("logged chmod inode");
+    assert_eq!(
+        (logged.mode, logged.uid, logged.gid, logged.size),
+        (0o100640, 12345, 23456, 0)
+    );
+    assert_eq!(
+        (logged.ino, logged.generation, logged.nlink),
+        (before.ino, before.generation, before.nlink)
+    );
+    drop(committed);
+
+    let theirs = PathBuf::from(temp_path!("inode-only-kernel.img"));
+    let ours = PathBuf::from(temp_path!("inode-only-crate.img"));
+    std::fs::copy(&image, &theirs).unwrap();
+    std::fs::copy(&image, &ours).unwrap();
+    const IDENTITY: &str = "stat -c '%i %a %u %g %h %s' \"$MNT/metadata-only\"";
+    let expected = format!("{} 640 12345 23456 1 0", before.ino);
+    let kernel = guest_kernel_write_ok(
+        &theirs.to_string_lossy(),
+        "inode-only kernel replay",
+        IDENTITY,
+    );
+    assert_eq!(
+        kernel.trim(),
+        expected,
+        "the real kernel recovered chmod and identity"
+    );
+    let kernel_fs =
+        Filesystem::mount(Arc::new(FileDevice::open(&theirs).unwrap()) as Arc<dyn BlockRead>)
+            .expect("kernel cleared its log on disk");
+    assert_eq!(kernel_fs.superblock().log_root, 0);
+    drop(kernel_fs);
+    {
+        let fs = Filesystem::mount_rw(
+            Arc::new(FileDevice::open_rw(&ours).unwrap()) as Arc<dyn BlockDevice>
+        )
+        .expect("an inode-only read-write mount must replay chmod");
+        assert_eq!(fs.superblock().log_root, 0);
+        assert_eq!(fs.lookup_path("/metadata-only").unwrap(), logged);
+    }
+    let reopened =
+        Filesystem::mount(Arc::new(FileDevice::open(&ours).unwrap()) as Arc<dyn BlockRead>)
+            .expect("inode-only replay and log clearing persist");
+    assert_eq!(reopened.superblock().log_root, 0);
+    assert_eq!(reopened.lookup_path("/metadata-only").unwrap(), logged);
+    drop(reopened);
+    assert_btrfs_check_clean(&theirs, "inode-only kernel replay");
+    assert_btrfs_check_clean(&ours, "inode-only crate replay");
+    let actual = guest_kernel_read_ok(
+        &ours.to_string_lossy(),
+        "inode-only crate readback",
+        IDENTITY,
+    );
+    assert_eq!(
+        actual.trim(),
+        kernel.trim(),
+        "kernel observes the same recovered inode"
+    );
+    assert!(differences(
+        &kernel_view(&ours, "inode-only crate"),
+        &kernel_view(&theirs, "inode-only kernel")
+    )
+    .is_empty());
 }

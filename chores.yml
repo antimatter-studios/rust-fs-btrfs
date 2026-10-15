@@ -455,6 +455,8 @@ tasks:
       - test-disks/dirtylog/btrfs-dirty-log.img
       # and one whose log holds data and names for a replay to fold in
       - test-disks/dirtylog/btrfs-dirty-log-replay.img
+      # chmod + fsync of an empty committed file: no data/name replay
+      - test-disks/dirtylog/btrfs-dirty-log-inode.img
       # the volume the command-line tools are tested against, labelled
       # CLITEST, with a manifest of what the kernel wrote into it
       - test-disks/cli/btrfs-cli.img
