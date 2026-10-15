@@ -1344,6 +1344,28 @@ build_dirtylog_replay() {
         echo "guest-build-images: the dirty-log replay image has log_root '${log_root}' — the fsyncs did not leave a log tree" >&2
         exit 1
     fi
+    # The native tools' own view of this exact crash image, taken before
+    # it leaves the guest: the image's sha256, its superblock, the log
+    # root tree and the log tree that root tree points at.
+    {
+        printf 'image sha256: %s\n' "$(sha256sum "$copy" | awk '{ print $1 }')"
+        btrfs inspect-internal dump-super "$copy"
+        btrfs inspect-internal dump-tree -t 18446744073709551610 "$copy"
+    } > "$OUT/dirtylog/btrfs-dirty-log-replay.logdump.partial"
+    log_tree=$(python3 - "$OUT/dirtylog/btrfs-dirty-log-replay.logdump.partial" <<'PY'
+import re, sys
+dump = open(sys.argv[1]).read()
+keys = re.findall(r'item \d+ key \((\S+) (\S+) (\S+)\)', dump)
+assert keys == [('TREE_LOG', 'ROOT_ITEM', '5')], ('unexpected log roots', keys)
+roots = re.findall(r'\bbytenr (\d+)\b', dump.split('item 0 key (TREE_LOG', 1)[1])
+assert roots and int(roots[0]) > 0, ('missing log tree block', roots)
+print(roots[0])
+PY
+    )
+    btrfs inspect-internal dump-tree --follow -b "$log_tree" "$copy" \
+        >> "$OUT/dirtylog/btrfs-dirty-log-replay.logdump.partial"
+    mv -f "$OUT/dirtylog/btrfs-dirty-log-replay.logdump.partial" \
+        "$OUT/dirtylog/btrfs-dirty-log-replay.logdump"
     cp --sparse=always "$copy" "$OUT/dirtylog/btrfs-dirty-log-replay.img.partial"
     mv -f "$OUT/dirtylog/btrfs-dirty-log-replay.img.partial" \
         "$OUT/dirtylog/btrfs-dirty-log-replay.img"

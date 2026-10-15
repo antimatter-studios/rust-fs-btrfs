@@ -33,6 +33,10 @@ const COMMITTED: &[u8] = b"committed by a sync\n";
 /// The native `dump-tree` transcript the fixture recipe took of the
 /// inode-only crash image, inside the guest, before the image left it.
 const INODE_TRANSCRIPT: &str = "dirtylog/btrfs-dirty-log-inode.logdump";
+/// The native transcript the fixture recipe took of the data-and-names
+/// crash image inside the guest: its sha256, `dump-super`, the log root
+/// tree and the log tree that root points at.
+const REPLAY_TRANSCRIPT: &str = "dirtylog/btrfs-dirty-log-replay.logdump";
 /// Where the primary superblock starts on every btrfs volume.
 const SUPERBLOCK: usize = 0x1_0000;
 
@@ -129,6 +133,68 @@ fn the_native_log_transcript_is_bound_to_its_crash_image() {
         "tmp/logs/inode-transcript-binding.txt",
         format!(
             "transcript: {INODE_TRANSCRIPT}\nimage: {INODE_FIXTURE}\n\
+             image sha256: {digest}\nbound fsid: {fsid}\n"
+        ),
+    )
+    .expect("retain transcript binding evidence");
+}
+
+/// The data-and-names transcript names the exact bytes it was taken of:
+/// the guest's sha256 of the crash image must equal this image's, and its
+/// block headers must carry the image's fsid and print its log root.
+/// Another kernel-made volume, a relabelled fsid and a forged digest are
+/// all refused.
+#[test]
+fn the_native_replay_transcript_is_bound_to_its_crash_image() {
+    use sha2::Digest;
+    let transcript = std::fs::read_to_string(fixture(REPLAY_TRANSCRIPT))
+        .expect("read the native data-and-names transcript");
+    let image = std::fs::read(fixture(REPLAY_FIXTURE)).expect("read the data-and-names image");
+    let digest = format!("{:x}", sha2::Sha256::digest(&image));
+    let names = |transcript: &str, digest: &str| {
+        let named: Vec<&str> = transcript
+            .lines()
+            .filter_map(|line| line.strip_prefix("image sha256: "))
+            .map(str::trim)
+            .collect();
+        named == [digest]
+    };
+    assert!(
+        names(&transcript, &digest),
+        "{REPLAY_TRANSCRIPT} was not taken of {REPLAY_FIXTURE} (sha256 {digest})"
+    );
+    let fsid = transcript_binding(&transcript, &image)
+        .unwrap_or_else(|why| panic!("{REPLAY_TRANSCRIPT} is not of {REPLAY_FIXTURE}: {why}"));
+    let other = std::fs::read(fixture(INODE_FIXTURE)).expect("read another kernel-made image");
+    assert!(
+        transcript_binding(&transcript, &other).is_err(),
+        "the transcript bound to {INODE_FIXTURE}, a different volume"
+    );
+    let relabelled = transcript.replace(&fsid, "00000000-0000-0000-0000-000000000000");
+    assert!(
+        transcript_binding(&relabelled, &image).is_err(),
+        "a transcript relabelled to another fsid still bound"
+    );
+    let other_digest = format!("{:x}", sha2::Sha256::digest(&other));
+    assert_ne!(
+        other_digest, digest,
+        "the forged-digest control needs two different images"
+    );
+    let forged = transcript.replace(&digest, &other_digest);
+    assert!(
+        !names(&forged, &digest),
+        "a transcript naming another image's digest still named this one"
+    );
+    let unnamed = transcript.replace("image sha256: ", "image: ");
+    assert!(
+        !names(&unnamed, &digest),
+        "a transcript with no image digest still named this image"
+    );
+    std::fs::create_dir_all("tmp/logs").expect("create transcript binding evidence directory");
+    std::fs::write(
+        "tmp/logs/replay-transcript-binding.txt",
+        format!(
+            "transcript: {REPLAY_TRANSCRIPT}\nimage: {REPLAY_FIXTURE}\n\
              image sha256: {digest}\nbound fsid: {fsid}\n"
         ),
     )
