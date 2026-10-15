@@ -122,6 +122,29 @@ CARGO_STUB=pass run; rc=$?
 [ "$rc" != 0 ] && ok || fail "a passing run whose VM never stops fails"
 grep -q 'TEARDOWN FAILED' "$sandbox/out" && ok || fail "and names the teardown failure"
 
+# --- 5. Another live session owns the VM: it is never halted or destroyed.
+# Harness v0.2.0's `session-end` returns 0 and leaves the VM running when
+# another live session marker exists, so the recovery must neither read
+# that as a stop nor fall through to `vm.sh destroy`. The marker is the
+# harness's own format: "<pid>\t<ps -o lstart=>" in the machine's
+# sessions directory, for a process that is alive for the whole run.
+reset 9
+touch "$FLTH_TEST_STUB/destroy_fails"
+project="$(awk '/^\[project\]/{p=1;next} /^\[/{p=0} p && /^name *=/{gsub(/.*= *"|".*/,"");print;exit}' "$SUT/fs-linux-test-harness.toml")"
+sessions="$FLTH_CACHE_DIR/machines/$project/sessions"
+sleep 300 & owner=$!
+mkdir -p "$sessions"
+printf '%s\t%s\n' "$owner" "$(ps -o lstart= -p "$owner" | sed 's/^ *//')" > "$sessions/$owner"
+echo running > "$FLTH_TEST_STUB/state"
+CARGO_STUB=pass run; rc=$?
+[ -n "$project" ] && ok || fail "the consumer config names its project"
+[ "$rc" = 0 ] && ok || fail "a passing run beside another live session exits 0 (got $rc)"
+grep -qx destroy "$FLTH_TEST_STUB/calls" && fail "destroy never runs while another live session owns the VM" || ok
+grep -q '^down' "$FLTH_TEST_STUB/calls" && fail "no halt runs while another live session owns the VM" || ok
+[ "$(vm_state)" = running ] && ok || fail "the other session's VM is left running (state: $(vm_state))"
+kill "$owner" 2>/dev/null; wait "$owner" 2>/dev/null
+rm -f "$sessions/$owner"
+
 if [ "$fails" -gt 0 ]; then
     echo "FAIL  $fails vm-teardown-retry violation(s)" >&2
     exit 1
