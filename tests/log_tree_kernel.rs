@@ -320,6 +320,17 @@ fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
     let ours = PathBuf::from(temp_path!("inode-only-crate.img"));
     std::fs::copy(&image, &theirs).unwrap();
     std::fs::copy(&image, &ours).unwrap();
+    let digest = |path: &std::path::Path| {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(std::fs::read(path).unwrap()))
+    };
+    let crash_image = digest(&image);
+    assert_eq!(
+        digest(&theirs),
+        crash_image,
+        "kernel copy is the crash image"
+    );
+    assert_eq!(digest(&ours), crash_image, "crate copy is the crash image");
     const IDENTITY: &str = "stat -c '%i %a %u %g %h %s' \"$MNT/metadata-only\"";
     let expected = format!("{} 640 12345 23456 1 0", before.ino);
     let kernel = guest_kernel_write_ok(
@@ -344,7 +355,8 @@ fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
     std::fs::write(
         evidence,
         format!(
-            "fixture: {INODE_FIXTURE}\nlog root: {}\nrecords: {records:?}\n\
+            "fixture: {INODE_FIXTURE}\ncrash image sha256: {crash_image}\n\
+             log root: {}\nrecords: {records:?}\n\
              committed: {before:?}\nlogged: {logged:?}\n\
              kernel stat: {}\nkernel recovered: {recovered:?}\n",
             log.log_root,
@@ -366,7 +378,18 @@ fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
             )
         });
         assert_eq!(fs.superblock().log_root, 0);
-        assert_eq!(fs.lookup_path("/metadata-only").unwrap(), logged);
+        let replayed = fs.lookup_path("/metadata-only").unwrap();
+        assert_eq!(
+            (replayed.mode, replayed.uid, replayed.gid, replayed.nlink),
+            (
+                recovered.mode,
+                recovered.uid,
+                recovered.gid,
+                recovered.nlink
+            ),
+            "the crate recovered the mode and identity the kernel recovered"
+        );
+        assert_eq!(replayed, logged);
     }
     let reopened =
         Filesystem::mount(Arc::new(FileDevice::open(&ours).unwrap()) as Arc<dyn BlockRead>)
