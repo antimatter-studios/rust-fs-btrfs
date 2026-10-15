@@ -1204,6 +1204,7 @@ build_dirtylog() {
     rm -f "$copy" "$WORK/dirty-log.super"
     note "built btrfs-dirty-log (log_root $log_root)"
     build_dirtylog_replay
+    build_dirtylog_inode
 }
 
 # fsync_path <path> — fsync one file or directory, and nothing else.
@@ -1216,6 +1217,46 @@ fsync_path() {
 fd = os.open(sys.argv[1], os.O_RDONLY)
 os.fsync(fd)
 os.close(fd)' "$1"
+}
+
+# Metadata-only recovery, separate from the data/name replay fixtures.
+# An empty, committed file has no data extents to replay. Its existing
+# name and owner stay fixed; only chmod is made durable through fsync.
+# See https://btrfs.readthedocs.io/en/latest/btrfs-man5.html (treelog).
+build_dirtylog_inode() {
+    local img="$WORK/btrfs-dirty-log-inode.img" copy="$WORK/btrfs-dirty-log-inode-copy.img"
+    local log_root ino
+    truncate -s 256M "$img"
+    mkfs.btrfs -f "$img" >/dev/null
+    mount -o loop,commit=300 "$img" "$MNT"
+    touch "$MNT/metadata-only"
+    chmod 0600 "$MNT/metadata-only"
+    chown 12345:23456 "$MNT/metadata-only"
+    sync
+    ino=$(stat -c '%i' "$MNT/metadata-only")
+    chmod 0640 "$MNT/metadata-only"
+    fsync_path "$MNT/metadata-only"
+    cp --sparse=always "$img" "$copy"
+    umount "$MNT"
+    log_root=$(btrfs inspect-internal dump-super "$copy" | awk '$1 == "log_root" { print $2 }')
+    if [ -z "$log_root" ] || [ "$log_root" = 0 ]; then
+        echo "guest-build-images: inode-only fsync left no log; chore fixtures dirtylog must produce one" >&2
+        exit 1
+    fi
+    btrfs inspect-internal dump-tree -t 18446744073709551610 "$copy" \
+        > "$OUT/dirtylog/btrfs-dirty-log-inode.logdump"
+    python3 - "$OUT/dirtylog/btrfs-dirty-log-inode.logdump" "$ino" <<'PY'
+import re, sys
+dump = open(sys.argv[1]).read()
+keys = re.findall(r'item \d+ key \((\S+) (\S+) (\S+)\)', dump)
+assert (sys.argv[2], 'INODE_ITEM', '0') in keys, ('missing logged inode', keys)
+assert all(kind in ('ROOT_ITEM', 'INODE_ITEM', 'INODE_REF')
+           for _, kind, _ in keys), ('not an inode-only log', keys)
+PY
+    cp --sparse=always "$copy" "$OUT/dirtylog/btrfs-dirty-log-inode.img.partial"
+    mv -f "$OUT/dirtylog/btrfs-dirty-log-inode.img.partial" \
+        "$OUT/dirtylog/btrfs-dirty-log-inode.img"
+    note "built btrfs-dirty-log-inode (log_root $log_root, inode $ino, mode 0600 -> 0640; dump-tree verified inode-only records)"
 }
 
 # ---------------------------------------------------------------------
