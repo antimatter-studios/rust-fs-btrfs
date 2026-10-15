@@ -62,6 +62,13 @@ engine_down() {
 }
 
 engine_destroy() {
+    if [ -f "$STUB/new_session" ]; then
+        if "$FLTH_HARNESS/scripts/vm.sh" session-begin "$(cat "$STUB/new_session")" >/dev/null 2>&1; then
+            stub_log new-session-entered
+        else
+            stub_log new-session-refused
+        fi
+    fi
     stub_log destroy
     if [ -f "$STUB/destroy_fails" ]; then
         echo running > "$STUB/state"
@@ -92,7 +99,7 @@ reset() {
     echo absent > "$FLTH_TEST_STUB/state"
     : > "$FLTH_TEST_STUB/calls"
     echo "${1:-0}" > "$FLTH_TEST_STUB/down_failures"
-    rm -f "$FLTH_TEST_STUB/destroy_fails"
+    rm -f "$FLTH_TEST_STUB/destroy_fails" "$FLTH_TEST_STUB/new_session"
 }
 vm_state() { cat "$FLTH_TEST_STUB/state"; }
 run() { (cd "$SUT" && scripts/test.sh --test oracle_stand_in) > "$sandbox/out" 2>&1; }
@@ -144,6 +151,25 @@ grep -q '^down' "$FLTH_TEST_STUB/calls" && fail "no halt runs while another live
 [ "$(vm_state)" = running ] && ok || fail "the other session's VM is left running (state: $(vm_state))"
 kill "$owner" 2>/dev/null; wait "$owner" 2>/dev/null
 rm -f "$sessions/$owner"
+
+# --- 6. A new session races with destroy: entry is refused atomically. ---
+# The original checks above are unchanged. This contender attempts the
+# real harness session-begin at the last destructive boundary, rather
+# than merely being present when recovery first checks the registry.
+reset 2
+echo "$$" > "$FLTH_TEST_STUB/new_session"
+CARGO_STUB=pass run; rc=$?
+[ "$rc" = 0 ] && ok || fail "reserved recovery still finishes successfully (got $rc)"
+grep -qx new-session-refused "$FLTH_TEST_STUB/calls" && ok || fail "a racing session cannot enter during destroy"
+grep -qx new-session-entered "$FLTH_TEST_STUB/calls" && fail "destroy never admits a competing session" || ok
+[ "$(vm_state)" = absent ] && ok || fail "exclusive destroy confirms the VM absent"
+[ -w "$sessions" ] && ok || fail "recovery restores session registry access"
+
+# --- 7. Destroy recovery cannot turn a failed oracle into success. ------
+reset 2
+CARGO_STUB=fail run; rc=$?
+[ "$rc" = 101 ] && ok || fail "cargo's failure survives destroy recovery (got $rc)"
+[ "$(vm_state)" = absent ] && ok || fail "failed cargo still receives confirmed teardown"
 
 if [ "$fails" -gt 0 ]; then
     echo "FAIL  $fails vm-teardown-retry violation(s)" >&2
