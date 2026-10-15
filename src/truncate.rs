@@ -129,6 +129,7 @@ impl Filesystem {
             },
             releases,
             unrefs,
+            records: Vec::new(),
         };
         self.commit_write(write, generation)
     }
