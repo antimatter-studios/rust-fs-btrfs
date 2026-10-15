@@ -309,6 +309,11 @@ fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
         (logged.ino, logged.generation, logged.nlink),
         (before.ino, before.generation, before.nlink)
     );
+    let records: Vec<_> = top
+        .items
+        .iter()
+        .map(|item| (item.key, item.data.len()))
+        .collect();
     drop(committed);
 
     let theirs = PathBuf::from(temp_path!("inode-only-kernel.img"));
@@ -331,12 +336,35 @@ fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
         Filesystem::mount(Arc::new(FileDevice::open(&theirs).unwrap()) as Arc<dyn BlockRead>)
             .expect("kernel cleared its log on disk");
     assert_eq!(kernel_fs.superblock().log_root, 0);
+    let recovered = kernel_fs.lookup_path("/metadata-only").unwrap();
+    // Keep independent recovery evidence even when our mount refuses the
+    // log. Both CI paths retain tmp/logs, including on a failing tier.
+    std::fs::create_dir_all("tmp/logs").expect("create inode replay evidence directory");
+    let evidence = "tmp/logs/inode-only-replay.txt";
+    std::fs::write(
+        evidence,
+        format!(
+            "fixture: {INODE_FIXTURE}\nlog root: {}\nrecords: {records:?}\n\
+             committed: {before:?}\nlogged: {logged:?}\n\
+             kernel stat: {}\nkernel recovered: {recovered:?}\n",
+            log.log_root,
+            kernel.trim(),
+        ),
+    )
+    .expect("retain inode replay evidence");
     drop(kernel_fs);
+    assert_btrfs_check_clean(&theirs, "inode-only kernel replay before crate mount");
     {
         let fs = Filesystem::mount_rw(
             Arc::new(FileDevice::open_rw(&ours).unwrap()) as Arc<dyn BlockDevice>
         )
-        .expect("an inode-only read-write mount must replay chmod");
+        .unwrap_or_else(|error| {
+            panic!(
+                "an inode-only read-write mount must replay chmod: {error:?}; \
+                 kernel recovered {} and passed btrfs check; evidence: {evidence}",
+                kernel.trim(),
+            )
+        });
         assert_eq!(fs.superblock().log_root, 0);
         assert_eq!(fs.lookup_path("/metadata-only").unwrap(), logged);
     }
