@@ -30,6 +30,110 @@ const DIRTY_LOG_FIXTURE: &str = "dirtylog/btrfs-dirty-log.img";
 const REPLAY_FIXTURE: &str = "dirtylog/btrfs-dirty-log-replay.img";
 const INODE_FIXTURE: &str = "dirtylog/btrfs-dirty-log-inode.img";
 const COMMITTED: &[u8] = b"committed by a sync\n";
+/// The native `dump-tree` transcript the fixture recipe took of the
+/// inode-only crash image, inside the guest, before the image left it.
+const INODE_TRANSCRIPT: &str = "dirtylog/btrfs-dirty-log-inode.logdump";
+/// Where the primary superblock starts on every btrfs volume.
+const SUPERBLOCK: usize = 0x1_0000;
+
+/// Whether a native `dump-tree` transcript describes `image` rather than
+/// some other volume: every block header it prints must name the fsid in
+/// the image's raw superblock bytes, and one of its blocks must be the
+/// log root that superblock names. Nothing here goes through this crate's
+/// parser, so the check cannot agree with a misreading of ours. Returns
+/// the bound fsid, or why the transcript is not of this image.
+fn transcript_binding(transcript: &str, image: &[u8]) -> Result<String, String> {
+    let sb = image
+        .get(SUPERBLOCK..SUPERBLOCK + 0x68)
+        .ok_or("the image is too short to hold a superblock")?;
+    if &sb[0x40..0x48] != b"_BHRfS_M" {
+        return Err("the image has no btrfs superblock magic".into());
+    }
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let f = &sb[0x20..0x30];
+    let fsid = format!(
+        "{}-{}-{}-{}-{}",
+        hex(&f[0..4]),
+        hex(&f[4..6]),
+        hex(&f[6..8]),
+        hex(&f[8..10]),
+        hex(&f[10..16])
+    );
+    let log_root = u64::from_le_bytes(sb[0x60..0x68].try_into().unwrap());
+    let uuids: Vec<&str> = transcript
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("fs uuid "))
+        .map(str::trim)
+        .collect();
+    if uuids.is_empty() {
+        return Err("the transcript declares no fs uuid".into());
+    }
+    if let Some(other) = uuids.iter().find(|uuid| **uuid != fsid) {
+        return Err(format!(
+            "the transcript's fs uuid {other} is not the image's {fsid}"
+        ));
+    }
+    let blocks: Vec<u64> = transcript
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            match (words.next(), words.next()) {
+                (Some("leaf" | "node"), Some(bytenr)) => bytenr.parse().ok(),
+                _ => None,
+            }
+        })
+        .collect();
+    if log_root == 0 || !blocks.contains(&log_root) {
+        return Err(format!(
+            "the transcript prints no block at the image's log root {log_root}"
+        ));
+    }
+    Ok(fsid)
+}
+
+/// The kernel-side transcript is evidence about one image only. It binds
+/// to the crash image it was taken of, and refuses another real volume,
+/// a relabelled fsid and a transcript with its identity stripped.
+#[test]
+fn the_native_log_transcript_is_bound_to_its_crash_image() {
+    let transcript =
+        std::fs::read_to_string(fixture(INODE_TRANSCRIPT)).expect("read the native log transcript");
+    let image = std::fs::read(fixture(INODE_FIXTURE)).expect("read the inode-only image");
+    let fsid = transcript_binding(&transcript, &image)
+        .unwrap_or_else(|why| panic!("{INODE_TRANSCRIPT} is not of {INODE_FIXTURE}: {why}"));
+    let other = std::fs::read(fixture(REPLAY_FIXTURE)).expect("read another kernel-made image");
+    assert!(
+        transcript_binding(&transcript, &other).is_err(),
+        "the transcript bound to {REPLAY_FIXTURE}, a different volume"
+    );
+    let relabelled = transcript.replace(&fsid, "00000000-0000-0000-0000-000000000000");
+    assert!(
+        transcript_binding(&relabelled, &image).is_err(),
+        "a transcript relabelled to another fsid still bound"
+    );
+    let stripped: String = transcript
+        .lines()
+        .filter(|line| !line.trim().starts_with("fs uuid "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert!(
+        transcript_binding(&stripped, &image).is_err(),
+        "a transcript with no fs uuid still bound"
+    );
+    let digest = {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(&image))
+    };
+    std::fs::create_dir_all("tmp/logs").expect("create transcript binding evidence directory");
+    std::fs::write(
+        "tmp/logs/inode-transcript-binding.txt",
+        format!(
+            "transcript: {INODE_TRANSCRIPT}\nimage: {INODE_FIXTURE}\n\
+             image sha256: {digest}\nbound fsid: {fsid}\n"
+        ),
+    )
+    .expect("retain transcript binding evidence");
+}
 
 #[test]
 fn the_log_holds_what_the_kernels_replay_produces() {
@@ -268,6 +372,10 @@ fn a_log_of_data_and_names_replays_as_the_kernel_does() {
 #[test]
 fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
     let image = fixture(INODE_FIXTURE);
+    let transcript =
+        std::fs::read_to_string(fixture(INODE_TRANSCRIPT)).expect("read the native log transcript");
+    transcript_binding(&transcript, &std::fs::read(&image).unwrap())
+        .unwrap_or_else(|why| panic!("{INODE_TRANSCRIPT} is not of {INODE_FIXTURE}: {why}"));
     let committed = Filesystem::mount_ignoring_log(Arc::new(
         FileDevice::open(&image).expect("open inode-only fixture"),
     ) as Arc<dyn BlockRead>)
