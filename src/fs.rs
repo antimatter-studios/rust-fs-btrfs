@@ -447,6 +447,13 @@ pub struct Filesystem {
     ///
     /// [`Compression::None`]: crate::compression::Compression::None
     compression: crate::compression::Compression,
+    /// Ranges no new tree block may be placed in, as `(start, length)`:
+    /// the blocks of a log tree being replayed, and the data it names that
+    /// the extent tree does not record yet (#266). Neither is in the
+    /// extent tree, so both read as free, and a block written over either
+    /// before the commit lands would leave a crash with a log that no
+    /// longer reads. The kernel pins them for the same reason.
+    pub(crate) pinned: Vec<(u64, u64)>,
 }
 
 /// Tree blocks a mount keeps: 1024, 16 MiB at the default 16 KiB node.
@@ -1347,6 +1354,7 @@ impl Filesystem {
             csum_tree_root,
             nodes: std::sync::Mutex::new(NodeCache::new(NODE_CACHE_BLOCKS)),
             compression: crate::compression::Compression::None,
+            pinned: Vec::new(),
         };
         Ok(fs)
     }
@@ -1808,6 +1816,7 @@ impl Filesystem {
             csum_tree_root: self.csum_tree_root,
             nodes: std::sync::Mutex::new(NodeCache::new(NODE_CACHE_BLOCKS)),
             compression: self.compression,
+            pinned: Vec::new(),
         };
         Ok(fs)
     }
