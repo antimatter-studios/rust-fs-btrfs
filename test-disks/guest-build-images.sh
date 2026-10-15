@@ -1225,7 +1225,7 @@ os.close(fd)' "$1"
 # See https://btrfs.readthedocs.io/en/latest/btrfs-man5.html (treelog).
 build_dirtylog_inode() {
     local img="$WORK/btrfs-dirty-log-inode.img" copy="$WORK/btrfs-dirty-log-inode-copy.img"
-    local log_root ino
+    local log_root ino log_tree
     truncate -s 256M "$img"
     mkfs.btrfs -f "$img" >/dev/null
     mount -o loop,commit=300 "$img" "$MNT"
@@ -1245,6 +1245,20 @@ build_dirtylog_inode() {
     fi
     btrfs inspect-internal dump-tree -t 18446744073709551610 "$copy" \
         > "$OUT/dirtylog/btrfs-dirty-log-inode.logdump"
+    # TREE_LOG is the log root tree, not subvolume 5's log tree. Follow
+    # its ROOT_ITEM's bytenr explicitly, keeping both native dumps.
+    log_tree=$(python3 - "$OUT/dirtylog/btrfs-dirty-log-inode.logdump" <<'PY'
+import re, sys
+dump = open(sys.argv[1]).read()
+keys = re.findall(r'item \d+ key \((\S+) (\S+) (\S+)\)', dump)
+assert keys == [('TREE_LOG', 'ROOT_ITEM', '5')], ('unexpected log roots', keys)
+roots = re.findall(r'\bbytenr (\d+)\b', dump)
+assert len(roots) == 1 and int(roots[0]) > 0, ('missing log tree block', roots)
+print(roots[0])
+PY
+    )
+    btrfs inspect-internal dump-tree --follow -b "$log_tree" "$copy" \
+        >> "$OUT/dirtylog/btrfs-dirty-log-inode.logdump"
     python3 - "$OUT/dirtylog/btrfs-dirty-log-inode.logdump" "$ino" <<'PY'
 import re, sys
 dump = open(sys.argv[1]).read()
