@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# vm-teardown-retry.sh — a halt that leaves the VM running gets one
+# bounded recovery, and a VM that stays up still fails the run.
+#
+# CI run 38732797449 (x86_64 job, 873eb1c) passed every oracle test and
+# then failed the tier: the harness's halt returned with the guest still
+# running ("vm: halt did not leave the VM confirmed stopped", then
+# "TEARDOWN FAILED"). scripts/test.sh now retries the teardown with the
+# steps the harness's message names — the session's end again, then
+# `vm.sh destroy` — and reports cargo's own status only once the VM is
+# confirmed stopped.
+#
+# Driven through the harness's real scripts with its stub engine, as
+# vm-slot-after-a-run.sh is; the stub's `engine_down` is wrapped in the
+# sandbox copy so that a set number of halts leave the guest running.
+#
+#   bash tests/scripts/vm-teardown-retry.sh
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HARNESS="$REPO/../fs-linux-test-harness"
+fails=0
+ok()   { :; }
+fail() { echo "not ok $*" >&2; fails=$(( fails + 1 )); }
+
+# NOTHING SKIPS: without the harness sibling this proves nothing.
+for need in scripts/vm.sh scripts/vm-slot.sh scripts/vm-session.sh tests/stubs/engine.sh; do
+    if [ ! -f "$HARNESS/$need" ]; then
+        echo "not ok the fs-linux-test-harness sibling has no $need -- run 'chore siblings'" >&2
+        echo "FAIL  vm-teardown-retry could not run" >&2
+        exit 1
+    fi
+done
+
+mkdir -p "$REPO/tmp"
+sandbox="$(mktemp -d "$REPO/tmp/vm-teardown-retry.XXXXXX")"
+trap 'rm -rf "$sandbox"' EXIT
+
+SUT="$sandbox/repo"
+H="$sandbox/fs-linux-test-harness"
+mkdir -p "$SUT/scripts" "$H" "$sandbox/bin" "$sandbox/stub"
+cp "$REPO/scripts/test.sh" "$SUT/scripts/"
+cp "$REPO/fs-linux-test-harness.toml" "$SUT/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$SUT/scripts/vm-setup.sh"
+cp -R "$HARNESS/scripts" "$H/"
+cp "$HARNESS/tests/stubs/engine.sh" "$H/scripts/lib/engine.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$H/scripts/host-tools.sh"
+# A halt that returns with the guest still running, down_failures times;
+# destroy_fails makes `vm.sh destroy` leave it running as well.
+cat >> "$H/scripts/lib/engine.sh" <<'WRAP'
+
+engine_down() {
+    local n
+    n="$(stub_read down_failures 0)"
+    stub_log "down${1:+ $1}"
+    if [ "$n" -gt 0 ]; then
+        echo $((n - 1)) > "$STUB/down_failures"
+        echo running > "$STUB/state"
+        return 0
+    fi
+    echo stopped > "$STUB/state"
+}
+
+engine_destroy() {
+    stub_log destroy
+    if [ -f "$STUB/destroy_fails" ]; then
+        echo running > "$STUB/state"
+        return 0
+    fi
+    echo absent > "$STUB/state"
+}
+WRAP
+
+cat > "$sandbox/bin/cargo" <<STUB
+#!/usr/bin/env bash
+"$H/scripts/vm.sh" up >/dev/null 2>&1 || exit 1
+case "\${CARGO_STUB:-pass}" in
+    pass) exit 0 ;;
+    fail) exit 101 ;;
+esac
+STUB
+chmod +x "$sandbox/bin/cargo" "$SUT/scripts/test.sh" "$H/scripts/"*.sh
+
+export PATH="$sandbox/bin:$PATH"
+export FLTH_TEST_STUB="$sandbox/stub"
+export FLTH_CACHE_DIR="$sandbox/cache"
+export FLTH_STATE_DIR="$sandbox/state"
+unset FLTH_CONFIG FLTH_KEEP_VM FLTH_GUEST FLTH_SLOT_WAIT FLTH_SLOT_BOOT_GRACE FS_BTRFS_TEST_TMPDIR
+
+reset() {
+    rm -rf "$FLTH_STATE_DIR/slot.lock"
+    echo absent > "$FLTH_TEST_STUB/state"
+    : > "$FLTH_TEST_STUB/calls"
+    echo "${1:-0}" > "$FLTH_TEST_STUB/down_failures"
+    rm -f "$FLTH_TEST_STUB/destroy_fails"
+}
+vm_state() { cat "$FLTH_TEST_STUB/state"; }
+run() { (cd "$SUT" && scripts/test.sh --test oracle_stand_in) > "$sandbox/out" 2>&1; }
+
+# --- 1. One halt leaves the VM running; the retry stops it. --------------
+reset 1
+CARGO_STUB=pass run; rc=$?
+[ "$rc" = 0 ] && ok || fail "a passing run whose first halt left the VM running exits 0 once the retry stops it (got $rc)"
+[ "$(vm_state)" = stopped ] && ok || fail "the retried halt leaves the VM stopped (state: $(vm_state))"
+
+# --- 2. Same, with cargo failing: cargo's status survives the retry. -----
+reset 1
+CARGO_STUB=fail run; rc=$?
+[ "$rc" = 101 ] && ok || fail "a failing run keeps cargo's status through the retry (got $rc)"
+[ "$(vm_state)" = stopped ] && ok || fail "and the VM is stopped (state: $(vm_state))"
+
+# --- 3. Two halts fail; destroy is the last step and confirms it gone. ---
+reset 2
+CARGO_STUB=pass run; rc=$?
+[ "$rc" = 0 ] && ok || fail "a run whose halts both failed exits 0 once destroy confirms the VM gone (got $rc)"
+grep -qx destroy "$FLTH_TEST_STUB/calls" && ok || fail "destroy is the step after a failed retry"
+
+# --- 4. A VM that stays up is still fatal, and says so. ------------------
+reset 9
+touch "$FLTH_TEST_STUB/destroy_fails"
+CARGO_STUB=pass run; rc=$?
+[ "$rc" != 0 ] && ok || fail "a passing run whose VM never stops fails"
+grep -q 'TEARDOWN FAILED' "$sandbox/out" && ok || fail "and names the teardown failure"
+
+if [ "$fails" -gt 0 ]; then
+    echo "FAIL  $fails vm-teardown-retry violation(s)" >&2
+    exit 1
+fi
+echo "PASS  a halt that leaves the VM running is retried, and a VM that stays up still fails the run"
