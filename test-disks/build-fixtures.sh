@@ -124,6 +124,7 @@ artefacts_for() {
         dirtylog)
             echo dirtylog/btrfs-dirty-log.img
             echo dirtylog/btrfs-dirty-log-replay.img
+            echo dirtylog/btrfs-dirty-log-replay.logdump
             echo dirtylog/btrfs-dirty-log-inode.img
             echo dirtylog/btrfs-dirty-log-inode.logdump
             ;;
