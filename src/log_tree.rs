@@ -5,7 +5,7 @@
 //! from a **log root tree**, and points the superblock's `log_root` at
 //! that. The next mount replays the log into the real trees. Until then
 //! the committed trees hold the state before the `fsync`, which is why
-//! every mount here refuses such a volume with [`Error::DirtyLog`]:
+//! read-only mounts refuse such a volume with [`Error::DirtyLog`]:
 //! reading past the log returns bytes an application was told had been
 //! durably replaced.
 //!
@@ -20,10 +20,11 @@
 //! data. [`Filesystem::log`] returns every item of every log tree, raw,
 //! with accessors for the logged inodes, names and file contents.
 //!
-//! # What it does not do
+//! # Limited replay
 //!
-//! Replay. Folding the log into the trees is the rest of #266; until it
-//! lands, a writable mount still refuses a non-empty log.
+//! A writable mount can recover logged inode metadata for existing empty
+//! regular files in tree 5. References must be unchanged; other records,
+//! new inodes and data or namespace changes remain refused (#266).
 //! [`Filesystem::mount_ignoring_log`] opens such a volume **read-only**,
 //! reading the committed trees as the kernel's `-o ro,nologreplay`
 //! does: an explicit opt-in, because what was `fsync`ed is invisible
@@ -156,6 +157,120 @@ fn le64(b: &[u8], at: usize) -> u64 {
 }
 
 impl Filesystem {
+    /// Recover existing empty regular files in tree 5. Everything is
+    /// validated before the first write; data, names and other trees
+    /// remain refused until their replay has independent oracle proof.
+    pub(crate) fn replay_inode_only_log(&mut self) -> Result<()> {
+        use crate::chunk::objectid;
+        use crate::inode::INODE_ITEM_SIZE;
+        use crate::leaf_edit::OwnedItem;
+        use crate::transaction::{DataWrite, ItemEdit};
+        use std::collections::BTreeSet;
+
+        let log = self.log()?.ok_or(Error::DirtyLog)?;
+        if log.trees.len() != 1 || log.trees[0].subvolume != objectid::FS_TREE {
+            return Err(Error::DirtyLog);
+        }
+        self.require_writable_top_level()?;
+        let top = &log.trees[0];
+        let mut edits = Vec::new();
+        let mut pins = Vec::new();
+        {
+            let reader = self.pool_reader();
+            let tree = reader.tree();
+            let mut roots = 0;
+            tree.for_each(log.log_root, &mut |key, _| {
+                if key.objectid != TREE_LOG_OBJECTID
+                    || key.key_type != ROOT_ITEM_KEY
+                    || key.offset != objectid::FS_TREE
+                {
+                    return Err(Error::DirtyLog);
+                }
+                roots += 1;
+                Ok(true)
+            })?;
+            if roots != 1 {
+                return Err(Error::DirtyLog);
+            }
+            for item in &top.items {
+                let committed = tree
+                    .search(self.fs_tree_root, &item.key)?
+                    .ok_or(Error::DirtyLog)?;
+                match item.key.key_type {
+                    INODE_ITEM_KEY if item.key.offset == 0 => {
+                        if item.data.len() != INODE_ITEM_SIZE
+                            || committed.data.len() != INODE_ITEM_SIZE
+                        {
+                            return Err(Error::DirtyLog);
+                        }
+                        let before = Inode::parse(&committed.data, item.key.objectid)?;
+                        let after = Inode::parse(&item.data, item.key.objectid)?;
+                        if !before.is_regular_file()
+                            || !after.is_regular_file()
+                            || before.size != 0
+                            || after.size != 0
+                            || before.nbytes != 0
+                            || after.nbytes != 0
+                            || before.generation != after.generation
+                            || before.ino < crate::inode::FIRST_FREE_OBJECTID
+                            || before.nlink == 0
+                            || before.nlink != after.nlink
+                            || before.flags != after.flags
+                            || before.rdev != after.rdev
+                            || before.block_group != after.block_group
+                            || !tree
+                                .find_all(self.fs_tree_root, before.ino, EXTENT_DATA_KEY)?
+                                .is_empty()
+                        {
+                            return Err(Error::DirtyLog);
+                        }
+                        edits.push(ItemEdit::Put(OwnedItem {
+                            key: item.key,
+                            data: item.data.clone(),
+                        }));
+                    }
+                    // References may only repeat the already committed
+                    // bytes of an inode whose metadata is in this log.
+                    INODE_REF_KEY
+                        if committed.data == item.data
+                            && top.inodes().contains(&item.key.objectid) => {}
+                    _ => return Err(Error::DirtyLog),
+                }
+            }
+            if edits.is_empty() {
+                return Err(Error::DirtyLog);
+            }
+            // Log blocks have no extent-tree allocation. Pin all of
+            // them until the same commit both installs the inode items
+            // and clears the log, preserving recovery after a crash.
+            let mut stack = vec![log.log_root, top.root];
+            let mut seen = BTreeSet::new();
+            while let Some(at) = stack.pop() {
+                if !seen.insert(at) {
+                    return Err(Error::DirtyLog);
+                }
+                let block = tree.read_block(at)?;
+                pins.push((at, u64::from(self.sb.nodesize)));
+                if let Some(children) = block.body.key_ptrs() {
+                    stack.extend(children.iter().map(|child| child.blockptr));
+                }
+            }
+        }
+        let generation = self.sb.generation.checked_add(1).ok_or_else(|| {
+            Error::UnsupportedFeature("the log replay generation overflows".into())
+        })?;
+        self.pinned.extend(pins);
+        self.commit_write_with(
+            DataWrite {
+                root: objectid::FS_TREE,
+                edits,
+                ..Default::default()
+            },
+            generation,
+            true,
+        )
+    }
+
     /// Open a volume read-only whatever its log holds, reading the
     /// committed trees and leaving the log unreplayed — the kernel's
     /// `-o ro,nologreplay`.
