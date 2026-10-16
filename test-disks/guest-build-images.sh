@@ -1303,8 +1303,12 @@ os.close(fd)' "$MNT/inline-overwrite"
         echo "guest-build-images: inline overwrite fsync left no log; chore fixtures dirtylog must produce one" >&2
         exit 1
     fi
-    btrfs inspect-internal dump-tree -t 18446744073709551610 "$copy" \
-        > "$OUT/dirtylog/btrfs-dirty-log-inline.logdump"
+    # The copy was taken while mounted and is never mounted again, so its
+    # digest names the exact crash image this transcript describes.
+    {
+        printf 'image sha256: %s\n' "$(sha256sum "$copy" | awk '{ print $1 }')"
+        btrfs inspect-internal dump-tree -t 18446744073709551610 "$copy"
+    } > "$OUT/dirtylog/btrfs-dirty-log-inline.logdump"
     log_tree=$(python3 - "$OUT/dirtylog/btrfs-dirty-log-inline.logdump" <<'PY'
 import re, sys
 dump = open(sys.argv[1]).read()
@@ -1327,6 +1331,11 @@ assert all(kind in ('ROOT_ITEM', 'INODE_ITEM', 'INODE_REF', 'EXTENT_DATA')
            for _, kind, _ in keys), ('not an inline overwrite log', keys)
 assert 'inline' in dump, ('logged extent is not inline', dump)
 PY
+    test "$(sha256sum "$copy" | awk '{ print $1 }')" = \
+        "$(awk '/^image sha256: / { print $3 }' "$OUT/dirtylog/btrfs-dirty-log-inline.logdump")" || {
+        echo "guest-build-images: inline crash image changed after its transcript was taken" >&2
+        exit 1
+    }
     cp --sparse=always "$copy" "$OUT/dirtylog/btrfs-dirty-log-inline.img.partial"
     mv -f "$OUT/dirtylog/btrfs-dirty-log-inline.img.partial" \
         "$OUT/dirtylog/btrfs-dirty-log-inline.img"

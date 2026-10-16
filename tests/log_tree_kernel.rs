@@ -591,6 +591,80 @@ fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
 }
 
 const INLINE_FIXTURE: &str = "dirtylog/btrfs-dirty-log-inline.img";
+/// The native transcript of the inline crash image, headed by the guest's
+/// sha256 of that never-remounted image.
+const INLINE_TRANSCRIPT: &str = "dirtylog/btrfs-dirty-log-inline.logdump";
+
+/// A scratch copy this test made, removed when the guard drops: on
+/// success, on an early `?`/`expect` failure and on panic unwinding. It
+/// owns only the path it created, so retained fixtures and other runs'
+/// files are never touched.
+struct ScratchCopy(PathBuf);
+
+impl ScratchCopy {
+    fn of(source: &Path, path: String) -> ScratchCopy {
+        let guard = ScratchCopy(PathBuf::from(path));
+        std::fs::copy(source, &guard.0).expect("copy the fixture to scratch");
+        guard
+    }
+}
+
+impl Drop for ScratchCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The inline transcript's single `image sha256:` header, if it names
+/// exactly `image`, and its superblock binding.
+fn inline_transcript_binding(transcript: &str, image: &[u8]) -> Result<String, String> {
+    use sha2::Digest;
+    let digest = format!("{:x}", sha2::Sha256::digest(image));
+    let named: Vec<&str> = transcript
+        .lines()
+        .filter_map(|line| line.strip_prefix("image sha256: "))
+        .map(str::trim)
+        .collect();
+    if named != [digest.as_str()] {
+        return Err(format!("the transcript names {named:?}, not {digest}"));
+    }
+    transcript_binding(transcript, image)
+}
+
+/// The positive inline transcript binds to its image by digest and
+/// superblock, and refuses another kernel-made image, another shape's
+/// transcript, a forged digest and a stripped header.
+#[test]
+fn the_native_inline_transcript_is_bound_to_its_crash_image() {
+    use sha2::Digest;
+    let transcript = std::fs::read_to_string(fixture(INLINE_TRANSCRIPT))
+        .expect("the native transcript of the inline overwrite log");
+    let image = std::fs::read(fixture(INLINE_FIXTURE)).unwrap();
+    inline_transcript_binding(&transcript, &image)
+        .unwrap_or_else(|why| panic!("{INLINE_TRANSCRIPT} is not of {INLINE_FIXTURE}: {why}"));
+    let other = std::fs::read(fixture("dirtylog/btrfs-dirty-log-sizechange.img")).unwrap();
+    assert!(
+        inline_transcript_binding(&transcript, &other).is_err(),
+        "the inline transcript bound to another kernel-made image"
+    );
+    let wrong =
+        std::fs::read_to_string(fixture("dirtylog/btrfs-dirty-log-sizechange.logdump")).unwrap();
+    assert!(
+        inline_transcript_binding(&wrong, &image).is_err(),
+        "another shape's transcript bound to the inline image"
+    );
+    let digest = format!("{:x}", sha2::Sha256::digest(&image));
+    let other_digest = format!("{:x}", sha2::Sha256::digest(&other));
+    assert!(
+        inline_transcript_binding(&transcript.replace(&digest, &other_digest), &image).is_err(),
+        "a forged digest still bound"
+    );
+    assert!(
+        inline_transcript_binding(&transcript.replace("image sha256: ", "image: "), &image)
+            .is_err(),
+        "a transcript with no digest header still bound"
+    );
+}
 const INLINE_COMMITTED: &[u8] = b"committed-inline-bytes-0123456789";
 const INLINE_LOGGED: &[u8] = b"replayed-inline-bytes-ABCDEFGHIJ";
 
@@ -601,6 +675,9 @@ const INLINE_LOGGED: &[u8] = b"replayed-inline-bytes-ABCDEFGHIJ";
 #[test]
 fn a_same_length_inline_overwrite_replays_as_the_kernel_does() {
     let image = fixture(INLINE_FIXTURE);
+    let transcript = std::fs::read_to_string(fixture(INLINE_TRANSCRIPT)).unwrap();
+    inline_transcript_binding(&transcript, &std::fs::read(&image).unwrap())
+        .expect("the positive transcript is of this exact image");
     let committed = Filesystem::mount_ignoring_log(Arc::new(
         FileDevice::open(&image).expect("open inline overwrite fixture"),
     ) as Arc<dyn BlockRead>)
@@ -632,10 +709,9 @@ fn a_same_length_inline_overwrite_replays_as_the_kernel_does() {
     );
     drop(committed);
 
-    let theirs = PathBuf::from(temp_path!("inline-kernel.img"));
-    let ours = PathBuf::from(temp_path!("inline-crate.img"));
-    std::fs::copy(&image, &theirs).unwrap();
-    std::fs::copy(&image, &ours).unwrap();
+    let theirs_guard = ScratchCopy::of(&image, temp_path!("inline-kernel.img"));
+    let ours_guard = ScratchCopy::of(&image, temp_path!("inline-crate.img"));
+    let (theirs, ours) = (theirs_guard.0.clone(), ours_guard.0.clone());
     const VIEW: &str =
         "stat -c '%i %s %h' \"$MNT/inline-overwrite\"; cat \"$MNT/inline-overwrite\"";
     let expected = format!(
@@ -689,8 +765,8 @@ fn an_unsupported_log_is_refused_without_writing(shape: &str) {
     .expect("the native transcript of the unsupported log");
     let bytes = std::fs::read(&image).unwrap();
     transcript_binding(&transcript, &bytes).expect("transcript bound to this image");
-    let copy = PathBuf::from(temp_path!("refused-{shape}.img"));
-    std::fs::copy(&image, &copy).unwrap();
+    let guard = ScratchCopy::of(&image, temp_path!("refused-{shape}.img"));
+    let copy = guard.0.clone();
     let before = format!("{:x}", sha2::Sha256::digest(std::fs::read(&copy).unwrap()));
     let result =
         Filesystem::mount_rw(Arc::new(FileDevice::open_rw(&copy).unwrap()) as Arc<dyn BlockDevice>);
@@ -701,7 +777,6 @@ fn an_unsupported_log_is_refused_without_writing(shape: &str) {
     drop(result);
     let after = format!("{:x}", sha2::Sha256::digest(std::fs::read(&copy).unwrap()));
     assert_eq!(before, after, "{shape}: the refusal wrote to the image");
-    std::fs::remove_file(&copy).unwrap();
 }
 
 #[test]
@@ -732,12 +807,30 @@ fn a_size_changing_inline_log_is_refused_without_writing() {
 /// encryption or other_encoding, so those two fields stay unattested here.
 #[test]
 fn the_logged_inline_extent_fields_match_the_native_transcript() {
-    let transcript = std::fs::read_to_string(fixture("dirtylog/btrfs-dirty-log-inline.logdump"))
+    let transcript = std::fs::read_to_string(fixture(INLINE_TRANSCRIPT))
         .expect("the native transcript of the inline overwrite log");
+    inline_transcript_binding(
+        &transcript,
+        &std::fs::read(fixture(INLINE_FIXTURE)).unwrap(),
+    )
+    .expect("the transcript is of this exact image");
+    let ino = Filesystem::mount_ignoring_log(Arc::new(
+        FileDevice::open(fixture(INLINE_FIXTURE)).unwrap(),
+    ) as Arc<dyn BlockRead>)
+    .unwrap()
+    .lookup_path("/inline-overwrite")
+    .unwrap()
+    .ino;
+    // The addressed record: the item header for this inode's extent at
+    // offset 0, then the first inline-extent line inside that item.
+    let header = format!("key ({ino} EXTENT_DATA 0)");
     let line = transcript
         .lines()
+        .skip_while(|l| !l.contains(&header))
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("item "))
         .find(|l| l.contains("inline extent data size"))
-        .expect("the native dump prints the logged inline extent");
+        .unwrap_or_else(|| panic!("the native dump prints no inline extent for {header}"));
     let field = |name: &str| -> u64 {
         let rest = line
             .split(name)
@@ -758,7 +851,10 @@ fn the_logged_inline_extent_fields_match_the_native_transcript() {
     let item = log.trees[0]
         .items
         .iter()
-        .find(|i| i.key.key_type == fs_btrfs::fs::EXTENT_DATA_KEY)
+        .find(|i| {
+            (i.key.objectid, i.key.key_type, i.key.offset)
+                == (ino, fs_btrfs::fs::EXTENT_DATA_KEY, 0)
+        })
         .expect("the logged file extent");
     let raw = &item.data;
     assert_eq!(raw[20], 0, "the logged extent is inline");
