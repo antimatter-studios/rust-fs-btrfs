@@ -589,3 +589,89 @@ fn an_inode_only_log_replays_mode_and_identity_as_the_kernel_does() {
     )
     .is_empty());
 }
+
+const INLINE_FIXTURE: &str = "dirtylog/btrfs-dirty-log-inline.img";
+const INLINE_COMMITTED: &[u8] = b"committed-inline-bytes-0123456789";
+const INLINE_LOGGED: &[u8] = b"replayed-inline-bytes-ABCDEFGHIJ";
+
+/// A same-length overwrite of an existing inline file, made durable by
+/// fsync alone. The kernel's replay is the oracle for the bytes, the
+/// identity and a clean btrfs check; the crate must reach the same
+/// state on its own copy of the same crash image.
+#[test]
+fn a_same_length_inline_overwrite_replays_as_the_kernel_does() {
+    let image = fixture(INLINE_FIXTURE);
+    let committed = Filesystem::mount_ignoring_log(Arc::new(
+        FileDevice::open(&image).expect("open inline overwrite fixture"),
+    ) as Arc<dyn BlockRead>)
+    .expect("read committed inline file without replay");
+    let before = committed.lookup_path("/inline-overwrite").unwrap();
+    assert_eq!(before.size, INLINE_COMMITTED.len() as u64);
+    assert_eq!(committed.read_file(before.ino).unwrap(), INLINE_COMMITTED);
+    let log = committed
+        .log()
+        .unwrap()
+        .expect("a dirty inline overwrite log");
+    assert_eq!(log.trees.len(), 1, "only the top-level subvolume changed");
+    let top = &log.trees[0];
+    assert_eq!(top.subvolume, 5);
+    assert!(
+        top.items.iter().all(|item| matches!(
+            item.key.key_type,
+            INODE_ITEM_KEY | INODE_REF_KEY | fs_btrfs::fs::EXTENT_DATA_KEY
+        )),
+        "inline overwrite fixture contains other records: {:?}",
+        top.items
+    );
+    assert!(
+        top.items
+            .iter()
+            .any(|item| (item.key.objectid, item.key.key_type)
+                == (before.ino, fs_btrfs::fs::EXTENT_DATA_KEY)),
+        "the overwrite's file extent is logged"
+    );
+    drop(committed);
+
+    let theirs = PathBuf::from(temp_path!("inline-kernel.img"));
+    let ours = PathBuf::from(temp_path!("inline-crate.img"));
+    std::fs::copy(&image, &theirs).unwrap();
+    std::fs::copy(&image, &ours).unwrap();
+    const VIEW: &str =
+        "stat -c '%i %s %h' \"$MNT/inline-overwrite\"; cat \"$MNT/inline-overwrite\"";
+    let expected = format!(
+        "{} {} 1\n{}",
+        before.ino,
+        INLINE_LOGGED.len(),
+        String::from_utf8_lossy(INLINE_LOGGED)
+    );
+    let kernel = guest_kernel_write_ok(&theirs.to_string_lossy(), "inline kernel replay", VIEW);
+    assert_eq!(
+        kernel.trim(),
+        expected,
+        "the real kernel recovered the overwrite"
+    );
+    assert_btrfs_check_clean(&theirs, "inline kernel replay");
+    {
+        let fs = Filesystem::mount_rw(
+            Arc::new(FileDevice::open_rw(&ours).unwrap()) as Arc<dyn BlockDevice>
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "a same-length inline overwrite log must replay: {error:?}; \
+                 kernel recovered {}",
+                kernel.trim()
+            )
+        });
+        assert_eq!(fs.superblock().log_root, 0);
+        let replayed = fs.lookup_path("/inline-overwrite").unwrap();
+        assert_eq!(replayed.ino, before.ino);
+        assert_eq!(fs.read_file(replayed.ino).unwrap(), INLINE_LOGGED);
+    }
+    assert_btrfs_check_clean(&ours, "inline crate replay");
+    let actual = guest_kernel_read_ok(&ours.to_string_lossy(), "inline crate readback", VIEW);
+    assert_eq!(
+        actual.trim(),
+        expected,
+        "the kernel reads the crate's replay"
+    );
+}
