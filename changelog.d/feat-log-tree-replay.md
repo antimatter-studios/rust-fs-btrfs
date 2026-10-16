@@ -1,7 +1,7 @@
 ### Added
 
-- An inode-only log recovery candidate replaces metadata of existing empty regular files in the top-level subvolume and clears the log in the same transaction; kernel CI validation is pending in PR #364.
-- The same recovery candidate also replays a same-length rewrite of an existing regular file's one uncompressed inline extent, installing the inode and extent items and clearing the log in one transaction; compressed, encrypted, otherwise encoded, external, resized and mixed logs are refused before any write. Kernel CI validation of this extension is pending in PR #364.
+- An inode-only log recovery candidate replaces metadata of existing empty regular files in the top-level subvolume and clears the log in the same transaction, judged against the kernel's own replay of the same crash image.
+- The same recovery candidate also replays a same-length rewrite of an existing regular file's one uncompressed inline extent, installing the inode and extent items and clearing the log in one transaction; compressed, encrypted, otherwise encoded, external, resized and mixed logs are refused before any write.
 
 ### Fixed
 
