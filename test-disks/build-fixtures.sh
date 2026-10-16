@@ -127,6 +127,8 @@ artefacts_for() {
             echo dirtylog/btrfs-dirty-log-replay.logdump
             echo dirtylog/btrfs-dirty-log-inode.img
             echo dirtylog/btrfs-dirty-log-inode.logdump
+            echo dirtylog/btrfs-dirty-log-inline.img
+            echo dirtylog/btrfs-dirty-log-inline.logdump
             ;;
         cli)
             echo cli/btrfs-cli.img; echo cli/btrfs-cli.superdump; echo cli/btrfs-cli.manifest
