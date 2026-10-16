@@ -15,7 +15,7 @@
 
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs::inode::{INODE_ITEM_KEY, INODE_REF_KEY};
-use fs_btrfs::log_tree::LoggedTree;
+use fs_btrfs::log_tree::{LoggedTree, DIR_LOG_INDEX_KEY};
 use fs_btrfs::Error;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, fixture, guest_kernel_read_ok, guest_kernel_report,
@@ -332,6 +332,104 @@ fn differences(
             )
         })
         .collect()
+}
+
+/// Replay a copy of `fixture_name` with the kernel and another with this
+/// crate, and require the two to be the same volume to the kernel.
+fn replays_as_the_kernel_does(fixture_name: &str, tag: &str) {
+    let image = fixture(fixture_name);
+
+    let theirs = PathBuf::from(temp_path!("{tag}-kernel-replay.img"));
+    std::fs::copy(&image, &theirs).expect("copying the fixture for the kernel to replay");
+    guest_kernel_write_ok(
+        &theirs.to_string_lossy(),
+        &format!("{tag}: kernel replay"),
+        "true",
+    );
+
+    let ours = PathBuf::from(temp_path!("{tag}-our-replay.img"));
+    std::fs::copy(&image, &ours).expect("copying the fixture for this crate to replay");
+    {
+        let dev = Arc::new(FileDevice::open_rw(&ours).expect("open the copy read-write"));
+        let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>)
+            .unwrap_or_else(|e| panic!("[{tag}] a read-write mount should replay the log: {e}"));
+        assert_eq!(
+            fs.superblock().log_root,
+            0,
+            "[{tag}] the mount replayed the log and still names one"
+        );
+    }
+    let reopened = Filesystem::mount(Arc::new(
+        FileDevice::open(&ours).expect("open the replayed copy"),
+    ) as Arc<dyn BlockRead>);
+    assert!(
+        !matches!(reopened, Err(Error::DirtyLog)),
+        "[{tag}] the replay was not committed: the copy still holds a log"
+    );
+
+    assert_btrfs_check_clean(&theirs, &format!("{tag}: the kernel's replay"));
+    assert_btrfs_check_clean(&ours, &format!("{tag}: this crate's replay"));
+    let theirs_view = kernel_view(&theirs, &format!("{tag}: the kernel's replay"));
+    let ours_view = kernel_view(&ours, &format!("{tag}: this crate's replay"));
+    let _ = std::fs::remove_file(&theirs);
+    let _ = std::fs::remove_file(&ours);
+    let differ = differences(&ours_view, &theirs_view);
+    assert!(
+        differ.is_empty(),
+        "[{tag}] the volume this crate replayed differs from the kernel's replay:\n{}",
+        differ.join("\n")
+    );
+}
+
+#[test]
+fn a_read_write_mount_replays_the_log_as_the_kernel_does() {
+    replays_as_the_kernel_does(DIRTY_LOG_FIXTURE, "dirtylog");
+}
+
+/// The second fixture's log, checked to hold each change its recipe made
+/// before the replay is judged: a fixture whose fsyncs fell back to a
+/// commit would hold nothing to replay, and pass for the wrong reason.
+#[test]
+fn a_log_of_data_and_names_replays_as_the_kernel_does() {
+    let image = fixture(REPLAY_FIXTURE);
+    {
+        let dev = Arc::new(FileDevice::open(&image).expect("open the fixture"));
+        let fs = Filesystem::mount_ignoring_log(dev as Arc<dyn BlockRead>)
+            .expect("a mount that ignores the log opens a volume with one");
+        let log = fs
+            .log()
+            .expect("read the log")
+            .expect("the log is not empty");
+        let top: &LoggedTree = log
+            .trees
+            .iter()
+            .find(|t| t.subvolume == 5)
+            .unwrap_or_else(|| panic!("no log tree for the top-level subvolume: {log:?}"));
+        let keys: Vec<String> = top
+            .items
+            .iter()
+            .map(|i| format!("({} {} {})", i.key.objectid, i.key.key_type, i.key.offset))
+            .collect();
+        for path in ["/big.bin", "/grow.bin", "/shrink.bin"] {
+            let ino = fs.lookup_path(path).unwrap().ino;
+            assert!(
+                top.inodes().contains(&ino),
+                "the log holds no inode item for {path} (inode {ino}): {keys:?}"
+            );
+        }
+        assert!(
+            top.inode_named(256, b"new.bin").is_some(),
+            "the log names no new.bin: {keys:?}"
+        );
+        let d = fs.lookup_path("/d").unwrap().ino;
+        assert!(
+            top.items
+                .iter()
+                .any(|i| i.key.objectid == d && i.key.key_type == DIR_LOG_INDEX_KEY),
+            "the log holds no index range for directory d (inode {d}): {keys:?}"
+        );
+    }
+    replays_as_the_kernel_does(REPLAY_FIXTURE, "dirtylog-replay");
 }
 
 /// Prove this is a metadata-only recovery before asking mount_rw to
