@@ -675,3 +675,99 @@ fn a_same_length_inline_overwrite_replays_as_the_kernel_does() {
         "the kernel reads the crate's replay"
     );
 }
+
+/// A kernel-made log of a shape replay does not support must be refused
+/// by `mount_rw` with `DirtyLog`, and the refusal must write nothing: the
+/// whole image hashes the same before and after. The transcript is the
+/// native `dump-tree` of that exact image, bound by sha256 and superblock.
+fn an_unsupported_log_is_refused_without_writing(shape: &str) {
+    use sha2::Digest;
+    let image = fixture(&format!("dirtylog/btrfs-dirty-log-{shape}.img"));
+    let transcript = std::fs::read_to_string(fixture(&format!(
+        "dirtylog/btrfs-dirty-log-{shape}.logdump"
+    )))
+    .expect("the native transcript of the unsupported log");
+    let bytes = std::fs::read(&image).unwrap();
+    transcript_binding(&transcript, &bytes).expect("transcript bound to this image");
+    let copy = PathBuf::from(temp_path!("refused-{shape}.img"));
+    std::fs::copy(&image, &copy).unwrap();
+    let before = format!("{:x}", sha2::Sha256::digest(std::fs::read(&copy).unwrap()));
+    let result =
+        Filesystem::mount_rw(Arc::new(FileDevice::open_rw(&copy).unwrap()) as Arc<dyn BlockDevice>);
+    assert!(
+        matches!(result, Err(Error::DirtyLog)),
+        "{shape}: an unsupported log must be refused with DirtyLog"
+    );
+    drop(result);
+    let after = format!("{:x}", sha2::Sha256::digest(std::fs::read(&copy).unwrap()));
+    assert_eq!(before, after, "{shape}: the refusal wrote to the image");
+    std::fs::remove_file(&copy).unwrap();
+}
+
+#[test]
+fn a_mixed_names_and_inline_log_is_refused_without_writing() {
+    an_unsupported_log_is_refused_without_writing("mixedlog");
+}
+
+#[test]
+fn a_compressed_inline_log_is_refused_without_writing() {
+    an_unsupported_log_is_refused_without_writing("compressedinline");
+}
+
+#[test]
+fn an_external_extent_log_is_refused_without_writing() {
+    an_unsupported_log_is_refused_without_writing("externalextent");
+}
+
+#[test]
+fn a_size_changing_inline_log_is_refused_without_writing() {
+    an_unsupported_log_is_refused_without_writing("sizechange");
+}
+
+/// The inline writer's encoding fields are checked against the native
+/// tools, not against our own parser. `dump-tree` prints an inline file
+/// extent's data size, `ram_bytes` and compression; the raw item must hold
+/// exactly those at the public format's offsets (`ram_bytes` at 8,
+/// compression at 16, inline data from 21). The native tool does not print
+/// encryption or other_encoding, so those two fields stay unattested here.
+#[test]
+fn the_logged_inline_extent_fields_match_the_native_transcript() {
+    let transcript = std::fs::read_to_string(fixture("dirtylog/btrfs-dirty-log-inline.logdump"))
+        .expect("the native transcript of the inline overwrite log");
+    let line = transcript
+        .lines()
+        .find(|l| l.contains("inline extent data size"))
+        .expect("the native dump prints the logged inline extent");
+    let field = |name: &str| -> u64 {
+        let rest = line
+            .split(name)
+            .nth(1)
+            .unwrap_or_else(|| panic!("no {name} in {line}"));
+        rest.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    let (size, ram, compression) = (
+        field("inline extent data size "),
+        field("ram_bytes "),
+        field("compression "),
+    );
+    let fs = Filesystem::mount_ignoring_log(Arc::new(
+        FileDevice::open(fixture(INLINE_FIXTURE)).unwrap(),
+    ) as Arc<dyn BlockRead>)
+    .unwrap();
+    let log = fs.log().unwrap().expect("a dirty inline overwrite log");
+    let item = log.trees[0]
+        .items
+        .iter()
+        .find(|i| i.key.key_type == fs_btrfs::fs::EXTENT_DATA_KEY)
+        .expect("the logged file extent");
+    let raw = &item.data;
+    assert_eq!(raw[20], 0, "the logged extent is inline");
+    assert_eq!(u64::from_le_bytes(raw[8..16].try_into().unwrap()), ram);
+    assert_eq!(u64::from(raw[16]), compression);
+    assert_eq!((raw.len() - 21) as u64, size);
+    assert_eq!(
+        compression, 0,
+        "the fixture's inline extent is uncompressed"
+    );
+    assert_eq!(ram, size, "an uncompressed inline extent holds ram_bytes");
+}
