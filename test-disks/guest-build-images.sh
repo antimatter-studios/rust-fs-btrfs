@@ -1205,6 +1205,7 @@ build_dirtylog() {
     note "built btrfs-dirty-log (log_root $log_root)"
     build_dirtylog_replay
     build_dirtylog_inode
+    build_dirtylog_inline
 }
 
 # fsync_path <path> — fsync one file or directory, and nothing else.
@@ -1271,6 +1272,61 @@ PY
     mv -f "$OUT/dirtylog/btrfs-dirty-log-inode.img.partial" \
         "$OUT/dirtylog/btrfs-dirty-log-inode.img"
     note "built btrfs-dirty-log-inode (log_root $log_root, inode $ino, mode 0600 -> 0640; dump-tree verified inode-only records)"
+}
+
+# Same-length overwrite of an existing, committed inline file. The size,
+# name and owner stay fixed; only the inline bytes change before fsync.
+# The native dump decides the record shape; the producer refuses any log
+# that is not inode, inode ref and file extent records.
+build_dirtylog_inline() {
+    local img="$WORK/btrfs-dirty-log-inline.img" copy="$WORK/btrfs-dirty-log-inline-copy.img"
+    local log_root ino log_tree
+    truncate -s 256M "$img"
+    mkfs.btrfs -f "$img" >/dev/null
+    mount -o loop,commit=300,compress=no,max_inline=2048 "$img" "$MNT"
+    printf 'committed-inline-bytes-0123456789' > "$MNT/inline-overwrite"
+    sync
+    ino=$(stat -c '%i' "$MNT/inline-overwrite")
+    python3 -c 'import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY)
+os.pwrite(fd, b"replayed-inline-bytes-ABCDEFGHIJ", 0)
+os.fsync(fd)
+os.close(fd)' "$MNT/inline-overwrite"
+    cp --sparse=always "$img" "$copy"
+    umount "$MNT"
+    log_root=$(btrfs inspect-internal dump-super "$copy" | awk '$1 == "log_root" { print $2 }')
+    if [ -z "$log_root" ] || [ "$log_root" = 0 ]; then
+        echo "guest-build-images: inline overwrite fsync left no log; chore fixtures dirtylog must produce one" >&2
+        exit 1
+    fi
+    btrfs inspect-internal dump-tree -t 18446744073709551610 "$copy" \
+        > "$OUT/dirtylog/btrfs-dirty-log-inline.logdump"
+    log_tree=$(python3 - "$OUT/dirtylog/btrfs-dirty-log-inline.logdump" <<'PY'
+import re, sys
+dump = open(sys.argv[1]).read()
+keys = re.findall(r'item \d+ key \((\S+) (\S+) (\S+)\)', dump)
+assert keys == [('TREE_LOG', 'ROOT_ITEM', '5')], ('unexpected log roots', keys)
+roots = re.findall(r'\bbytenr (\d+)\b', dump)
+assert len(roots) == 1 and int(roots[0]) > 0, ('missing log tree block', roots)
+print(roots[0])
+PY
+    )
+    btrfs inspect-internal dump-tree --follow -b "$log_tree" "$copy" \
+        >> "$OUT/dirtylog/btrfs-dirty-log-inline.logdump"
+    python3 - "$OUT/dirtylog/btrfs-dirty-log-inline.logdump" "$ino" <<'PY'
+import re, sys
+dump = open(sys.argv[1]).read()
+keys = re.findall(r'item \d+ key \((\S+) (\S+) (\S+)\)', dump)
+assert (sys.argv[2], 'INODE_ITEM', '0') in keys, ('missing logged inode', keys)
+assert (sys.argv[2], 'EXTENT_DATA', '0') in keys, ('missing logged extent', keys)
+assert all(kind in ('ROOT_ITEM', 'INODE_ITEM', 'INODE_REF', 'EXTENT_DATA')
+           for _, kind, _ in keys), ('not an inline overwrite log', keys)
+assert 'inline' in dump, ('logged extent is not inline', dump)
+PY
+    cp --sparse=always "$copy" "$OUT/dirtylog/btrfs-dirty-log-inline.img.partial"
+    mv -f "$OUT/dirtylog/btrfs-dirty-log-inline.img.partial" \
+        "$OUT/dirtylog/btrfs-dirty-log-inline.img"
+    note "built btrfs-dirty-log-inline (log_root $log_root, inode $ino, 33-byte inline overwrite; dump-tree verified record kinds)"
 }
 
 # ---------------------------------------------------------------------
