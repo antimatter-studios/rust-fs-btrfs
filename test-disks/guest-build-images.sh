@@ -1206,6 +1206,10 @@ build_dirtylog() {
     build_dirtylog_replay
     build_dirtylog_inode
     build_dirtylog_inline
+    build_dirtylog_refused mixedlog 'compress=no,max_inline=2048' mixedlog
+    build_dirtylog_refused compressedinline 'compress-force=zlib,max_inline=2048' compressedinline
+    build_dirtylog_refused externalextent 'compress=no,max_inline=0' externalextent
+    build_dirtylog_refused sizechange 'compress=no,max_inline=2048' sizechange
 }
 
 # fsync_path <path> — fsync one file or directory, and nothing else.
@@ -1327,6 +1331,77 @@ PY
     mv -f "$OUT/dirtylog/btrfs-dirty-log-inline.img.partial" \
         "$OUT/dirtylog/btrfs-dirty-log-inline.img"
     note "built btrfs-dirty-log-inline (log_root $log_root, inode $ino, 33-byte inline overwrite; dump-tree verified record kinds)"
+}
+
+# A kernel-made log of a shape replay does not support. Each shape has
+# its own image, mount options and mutation; the native transcript is
+# bound to the exact image by sha256 and superblock, and the record that
+# makes the shape unsupported is asserted from the native dump, not ours.
+build_dirtylog_refused() {
+    local shape="$1" opts="$2" kind="$3"
+    local img="$WORK/btrfs-dirty-log-$shape.img" copy="$WORK/btrfs-dirty-log-$shape-copy.img"
+    local out="$OUT/dirtylog/btrfs-dirty-log-$shape" log_root log_tree
+    truncate -s 256M "$img"
+    mkfs.btrfs -f "$img" >/dev/null
+    mount -o "loop,commit=300,$opts" "$img" "$MNT"
+    case "$kind" in
+        mixedlog|sizechange|compressedinline)
+            printf 'committed-inline-bytes-0123456789' > "$MNT/f" ;;
+        externalextent)
+            head -c 8192 /dev/zero | tr '\0' 'c' > "$MNT/f" ;;
+    esac
+    sync
+    python3 -c 'import os, sys
+kind, d = sys.argv[1], sys.argv[2]
+fd = os.open(d + "/f", os.O_WRONLY)
+if kind == "sizechange":
+    os.pwrite(fd, b"replayed-and-longer-inline-bytes-0123456789", 0)
+elif kind == "externalextent":
+    os.pwrite(fd, b"r" * 8192, 0)
+else:
+    os.pwrite(fd, b"replayed-inline-bytes-ABCDEFGHIJ" + (b"z" * 0 if kind != "compressedinline" else b""), 0)
+if kind == "mixedlog":
+    open(d + "/g", "w").close()
+    os.rename(d + "/g", d + "/h")
+os.fsync(fd)
+if kind == "mixedlog":
+    dfd = os.open(d, os.O_RDONLY); os.fsync(dfd); os.close(dfd)
+os.close(fd)' "$kind" "$MNT"
+    cp --sparse=always "$img" "$copy"
+    umount "$MNT"
+    log_root=$(btrfs inspect-internal dump-super "$copy" | awk '$1 == "log_root" { print $2 }')
+    if [ -z "$log_root" ] || [ "$log_root" = 0 ]; then
+        echo "guest-build-images: $shape fsync left no log; chore fixtures dirtylog must produce one" >&2
+        exit 1
+    fi
+    {
+        printf 'image sha256: %s\n' "$(sha256sum "$copy" | awk '{ print $1 }')"
+        btrfs inspect-internal dump-super "$copy"
+        btrfs inspect-internal dump-tree -t 18446744073709551610 "$copy"
+    } > "$out.logdump.partial"
+    log_tree=$(python3 - "$out.logdump.partial" <<'PY2'
+import re, sys
+dump = open(sys.argv[1]).read()
+roots = re.findall(r'\bbytenr (\d+)\b', dump.split('item 0 key (TREE_LOG', 1)[1])
+print(roots[0])
+PY2
+    )
+    btrfs inspect-internal dump-tree --follow -b "$log_tree" "$copy" >> "$out.logdump.partial"
+    python3 - "$out.logdump.partial" "$kind" <<'PY2'
+import re, sys
+dump, kind = open(sys.argv[1]).read(), sys.argv[2]
+want = {
+    'mixedlog': r'DIR_INDEX|DIR_ITEM',
+    'compressedinline': r'type 0 \(inline\)[\s\S]*compression [1-3]|compression [1-3]',
+    'externalextent': r'type 1 \(regular\)|extent data disk byte [1-9]',
+    'sizechange': r'inline extent data size 4[0-9]',
+}[kind]
+assert re.search(want, dump), (kind, 'native dump does not show the unsupported shape')
+PY2
+    mv -f "$out.logdump.partial" "$out.logdump"
+    cp --sparse=always "$copy" "$out.img.partial"
+    mv -f "$out.img.partial" "$out.img"
+    note "built btrfs-dirty-log-$shape (log_root $log_root; native dump attests $kind)"
 }
 
 # ---------------------------------------------------------------------
