@@ -128,8 +128,10 @@ impl LoggedTree {
 
 /// Offsets within a file extent item.
 mod fe {
+    pub const RAM_BYTES: usize = 8;
     pub const COMPRESSION: usize = 16;
     pub const ENCRYPTION: usize = 17;
+    pub const OTHER_ENCODING: usize = 18;
     pub const TYPE: usize = 20;
     pub const INLINE_DATA: usize = 21;
     pub const DISK_BYTENR: usize = 21;
@@ -156,10 +158,28 @@ fn le64(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"))
 }
 
+/// Whether a logged file extent item only rewrites the bytes of a
+/// committed inline extent at the same length: both inline, neither
+/// compressed, encrypted or otherwise encoded, and each one's
+/// `ram_bytes` naming exactly the data it carries.
+fn same_length_inline(committed: &[u8], logged: &[u8]) -> bool {
+    let plain = |d: &[u8]| {
+        d.len() > fe::INLINE_DATA
+            && d[fe::TYPE] == 0
+            && d[fe::COMPRESSION] == 0
+            && d[fe::ENCRYPTION] == 0
+            && d[fe::OTHER_ENCODING..fe::TYPE] == [0, 0]
+            && le64(d, fe::RAM_BYTES) == (d.len() - fe::INLINE_DATA) as u64
+    };
+    plain(committed) && plain(logged) && committed.len() == logged.len()
+}
+
 impl Filesystem {
-    /// Recover existing empty regular files in tree 5. Everything is
-    /// validated before the first write; data, names and other trees
-    /// remain refused until their replay has independent oracle proof.
+    /// Recover existing empty regular files in tree 5, and existing
+    /// regular files whose only logged data is a same-length rewrite of
+    /// their one uncompressed inline extent. Everything is validated
+    /// before the first write; other data, names and other trees remain
+    /// refused until their replay has independent oracle proof.
     pub(crate) fn replay_inode_only_log(&mut self) -> Result<()> {
         use crate::chunk::objectid;
         use crate::inode::INODE_ITEM_SIZE;
@@ -205,12 +225,25 @@ impl Filesystem {
                         }
                         let before = Inode::parse(&committed.data, item.key.objectid)?;
                         let after = Inode::parse(&item.data, item.key.objectid)?;
+                        let committed_extents =
+                            tree.find_all(self.fs_tree_root, before.ino, EXTENT_DATA_KEY)?;
+                        let logged_extents: Vec<_> = top.extents(before.ino).collect();
+                        // An empty file logs no data; an inline file logs
+                        // its one extent at offset 0, checked below.
+                        let extents_match = if before.size == 0 {
+                            before.nbytes == 0
+                                && committed_extents.is_empty()
+                                && logged_extents.is_empty()
+                        } else {
+                            committed_extents.len() == 1
+                                && logged_extents.len() == 1
+                                && logged_extents[0].key.offset == 0
+                        };
                         if !before.is_regular_file()
                             || !after.is_regular_file()
-                            || before.size != 0
-                            || after.size != 0
-                            || before.nbytes != 0
-                            || after.nbytes != 0
+                            || before.size != after.size
+                            || before.nbytes != after.nbytes
+                            || !extents_match
                             || before.generation != after.generation
                             || before.ino < crate::inode::FIRST_FREE_OBJECTID
                             || before.nlink == 0
@@ -218,12 +251,24 @@ impl Filesystem {
                             || before.flags != after.flags
                             || before.rdev != after.rdev
                             || before.block_group != after.block_group
-                            || !tree
-                                .find_all(self.fs_tree_root, before.ino, EXTENT_DATA_KEY)?
-                                .is_empty()
                         {
                             return Err(Error::DirtyLog);
                         }
+                        edits.push(ItemEdit::Put(OwnedItem {
+                            key: item.key,
+                            data: item.data.clone(),
+                        }));
+                    }
+                    // Only a same-length rewrite of the committed inline
+                    // extent, of an inode whose metadata is in this log
+                    // and whose size is that extent's length.
+                    EXTENT_DATA_KEY
+                        if item.key.offset == 0
+                            && same_length_inline(&committed.data, &item.data)
+                            && top.inode(item.key.objectid)?.is_some_and(|i| {
+                                i.size == (item.data.len() - fe::INLINE_DATA) as u64
+                            }) =>
+                    {
                         edits.push(ItemEdit::Put(OwnedItem {
                             key: item.key,
                             data: item.data.clone(),
@@ -463,5 +508,55 @@ mod tests {
         assert_eq!(tree.inode_named(256, b"ab"), None);
         assert_eq!(tree.inode_named(257, b"abc"), None);
         assert!(tree.inode(258).unwrap().is_none());
+    }
+
+    fn inline(data: &[u8]) -> Vec<u8> {
+        let mut d = vec![0u8; fe::INLINE_DATA];
+        d[fe::RAM_BYTES..fe::RAM_BYTES + 8].copy_from_slice(&(data.len() as u64).to_le_bytes());
+        d.extend_from_slice(data);
+        d
+    }
+
+    #[test]
+    fn only_a_plain_same_length_inline_rewrite_is_replayable() {
+        let committed = inline(b"committed");
+        assert!(same_length_inline(&committed, &inline(b"rewritten")));
+        assert!(
+            !same_length_inline(&committed, &inline(b"longer data")),
+            "size change"
+        );
+        for at in [
+            fe::COMPRESSION,
+            fe::ENCRYPTION,
+            fe::OTHER_ENCODING,
+            fe::OTHER_ENCODING + 1,
+        ] {
+            let mut encoded = inline(b"rewritten");
+            encoded[at] = 1;
+            assert!(
+                !same_length_inline(&committed, &encoded),
+                "encoding byte {at}"
+            );
+            assert!(
+                !same_length_inline(&encoded, &inline(b"rewritten")),
+                "committed byte {at}"
+            );
+        }
+        let mut external = inline(b"rewritten");
+        external[fe::TYPE] = 1;
+        assert!(
+            !same_length_inline(&committed, &external),
+            "external extent"
+        );
+        let mut ram = inline(b"rewritten");
+        ram[fe::RAM_BYTES] = 3;
+        assert!(
+            !same_length_inline(&committed, &ram),
+            "ram_bytes disagrees with data"
+        );
+        assert!(
+            !same_length_inline(&inline(b""), &inline(b"")),
+            "no inline data"
+        );
     }
 }
