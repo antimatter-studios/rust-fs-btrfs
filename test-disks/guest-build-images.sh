@@ -1367,8 +1367,13 @@ if kind == "sizechange":
     os.pwrite(fd, b"replayed-and-longer-inline-bytes-0123456789", 0)
 elif kind == "externalextent":
     os.pwrite(fd, b"r" * 8192, 0)
+elif kind == "compressedinline":
+    # Same 33-byte length, but one repeated byte: zlib shrinks it, so
+    # compress-force stores it as a compressed inline extent. The earlier
+    # text payload did not shrink and fell back to an uncompressed one.
+    os.pwrite(fd, b"z" * 33, 0)
 else:
-    os.pwrite(fd, b"replayed-inline-bytes-ABCDEFGHIJ" + (b"z" * 0 if kind != "compressedinline" else b""), 0)
+    os.pwrite(fd, b"replayed-inline-bytes-ABCDEFGHIJ", 0)
 if kind == "mixedlog":
     open(d + "/g", "w").close()
     os.rename(d + "/g", d + "/h")
@@ -1406,6 +1411,12 @@ want = {
     'sizechange': r'inline extent data size 4[0-9]',
 }[kind]
 assert re.search(want, dump), (kind, 'native dump does not show the unsupported shape')
+if kind == 'compressedinline':
+    # The native tool must print a compressed inline extent: nonzero
+    # compression on the inline line itself, stored smaller than its bytes.
+    inline = [(int(n), int(r)) for n, r in re.findall(
+        r'inline extent data size (\d+) ram_bytes (\d+) compression [1-3]\b', dump)]
+    assert any(n < r for n, r in inline), (kind, 'native dump shows no compressed inline extent', inline)
 PY2
     mv -f "$out.logdump.partial" "$out.logdump"
     cp --sparse=always "$copy" "$out.img.partial"
