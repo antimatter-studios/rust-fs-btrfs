@@ -732,7 +732,10 @@ tasks:
         # add 7 wrapper lines each, allowing 512 bytes each (6144 total).
         # No savings from removed output are credited. The conservative
         # projection is 1783 / 103604; allow ~30% over the whole chain.
-        bash ../rust-fs-core/scripts/tier.sh test:vm vm 2320 135000 -- \
+        # Re-measured on run 41584240816 (#733, on main at #729): 2321 lines /
+        # 123804 bytes, one line over the row with every test passing. About
+        # 30% over that is 3020 / 161000.
+        bash ../rust-fs-core/scripts/tier.sh test:vm vm 3020 161000 -- \
           ../fs-linux-test-harness/scripts/vm.sh guest-test $guest_args
 
   test:
