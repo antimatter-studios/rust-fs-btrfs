@@ -338,7 +338,11 @@ impl Filesystem {
             }
         }
         if !move_inline && end <= inode.size {
-            if let Some(at) = self.prealloc_edge_within(ino, offset, end)? {
+            // A write from a hole no item records runs on through the first
+            // preallocated item it reaches, in one copy, rather than splitting
+            // at that item's start (#774).
+            let through = self.prealloc_after_unrecorded_hole(ino, offset, end)?;
+            if let Some(at) = self.prealloc_edge_within(ino, offset, end, through)? {
                 let first = usize::try_from(at - offset).map_err(|_| {
                     Error::UnsupportedFeature(format!("a write of {} bytes", data.len()))
                 })?;
@@ -346,6 +350,13 @@ impl Filesystem {
                 let inode = self.read_inode(ino)?;
                 let after = self.write_cow(&inode, at, &data[first..], false)?;
                 return Ok(before + after);
+            }
+            if through.is_some() {
+                let copying = Copying {
+                    through,
+                    ..Copying::default()
+                };
+                return self.write_cow_copying(inode, offset, data, false, copying);
             }
             if let Some(written) = self.write_prealloc(inode, offset, data, summed)? {
                 return Ok(written);
@@ -1041,6 +1052,62 @@ impl Filesystem {
         Ok(Some(data.len()))
     }
 
+    /// The start of the preallocated item a write over `[offset, end)` within
+    /// the size reaches first, when `offset` lies in a hole no item records
+    /// (#774). `None` for a write that starts in an item, an explicit hole
+    /// among them, reaches anything else first, or reaches an item
+    /// [`Filesystem::prealloc_cuts`] does not cut.
+    fn prealloc_after_unrecorded_hole(
+        &self,
+        ino: u64,
+        offset: u64,
+        end: u64,
+    ) -> Result<Option<u64>> {
+        use crate::fs::file_extent as fe;
+        use crate::superblock::le64;
+        for (key, item) in self.items_of(ino)? {
+            if key.key_type != EXTENT_DATA_KEY {
+                continue;
+            }
+            if key.offset <= offset {
+                if item.len() < fe::REGULAR_SIZE
+                    || offset < key.offset.saturating_add(le64(&item, fe::NUM_BYTES))
+                {
+                    return Ok(None);
+                }
+                continue;
+            }
+            if key.offset >= end
+                || item.len() < fe::REGULAR_SIZE
+                || item[fe::TYPE] != EXTENT_PREALLOC
+            {
+                return Ok(None);
+            }
+            let bytenr = le64(&item, fe::DISK_BYTENR);
+            let at = bytenr.checked_add(le64(&item, fe::OFFSET)).ok_or_else(|| {
+                Error::BadSuperblock(format!("inode {ino}: preallocated address overflows"))
+            })?;
+            let (_, len, _) = self.extent_item(bytenr)?;
+            if !window_inside_extent(at, le64(&item, fe::NUM_BYTES), bytenr, len) {
+                return Err(Error::UnsupportedFeature(format!(
+                    "inode {ino}: preallocated item at {} lies outside its extent at {bytenr}",
+                    key.offset
+                )));
+            }
+            // What the copy cannot cut keeps the path it had, in two at the
+            // item's start: written where its extent lies, or refused by name.
+            let stop = end
+                .next_multiple_of(u64::from(self.sb.sectorsize))
+                .min(key.offset.saturating_add(le64(&item, fe::NUM_BYTES)));
+            return match self.prealloc_cuts(ino, key.offset, stop) {
+                Ok(_) => Ok(Some(key.offset)),
+                Err(Error::UnsupportedFeature(_)) => Ok(None),
+                Err(error) => Err(error),
+            };
+        }
+        Ok(None)
+    }
+
     /// Write `data` at `offset` into the preallocated extent item holding
     /// all of it, when that item is the extent's only reference. A write
     /// covering the whole item (#535) goes where the extent lies — they were never readable, and nothing reads them
@@ -1068,8 +1135,15 @@ impl Filesystem {
     /// The first edge of a preallocated extent item of `ino` that lies
     /// strictly inside `[offset, end)`: where a write over that range
     /// leaves one item for another (#638). `None` when every preallocated
-    /// item the range touches holds the whole of it, or none does.
-    fn prealloc_edge_within(&self, ino: u64, offset: u64, end: u64) -> Result<Option<u64>> {
+    /// item the range touches holds the whole of it, or none does. The start
+    /// of the item the write copies through, `through`, is no such edge (#774).
+    fn prealloc_edge_within(
+        &self,
+        ino: u64,
+        offset: u64,
+        end: u64,
+        through: Option<u64>,
+    ) -> Result<Option<u64>> {
         use crate::fs::file_extent as fe;
         use crate::superblock::le64;
         Ok(self
@@ -1081,7 +1155,7 @@ impl Filesystem {
                     && d[fe::TYPE] == EXTENT_PREALLOC
             })
             .flat_map(|(k, d)| [k.offset, k.offset.saturating_add(le64(&d, fe::NUM_BYTES))])
-            .filter(|&at| offset < at && at < end)
+            .filter(|&at| offset < at && at < end && Some(at) != through)
             .min())
     }
 
