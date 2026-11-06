@@ -677,52 +677,25 @@ fn pool_run(images: &[&str], script: &str, writable: bool) -> PoolRead {
     ));
     let check_status = check.with_extension("check-status");
     let members: Vec<String> = images.iter().map(|i| guest_quote(i)).collect();
-    let check_cmd = format!(
-        "c=0\nbtrfs check --readonly \"${{loops[0]}}\" > {} 2>&1 || c=$?\nprintf %s \"$c\" > {}",
-        guest_quote(&check.to_string_lossy()),
-        guest_quote(&check_status.to_string_lossy()),
-    );
-    let (losetup, options, check_before, check_after) = if writable {
-        ("", "rw", String::from("true"), check_cmd)
+    // The steps are tests/support/pool-run.sh, a script of its own, so a stand-in
+    // can run them on a host (tests/scripts/oracle-pool-registry.sh).
+    let (losetup, options, check_when) = if writable {
+        ("''", "rw", "after")
     } else {
-        ("--read-only", "ro", check_cmd, String::from("true"))
+        ("--read-only", "ro", "before")
     };
     let guest = format!(
-        r#"set -euo pipefail
-mkdir -p {dir}
-work="$(mktemp -d /var/tmp/fs-btrfs-pool.XXXXXX)"
-mnt="$work/mnt"
-mkdir -p "$mnt"
-loops=()
-cleanup() {{
-    mountpoint -q "$mnt" && umount "$mnt" || true
-    for l in "${{loops[@]}}"; do losetup -d "$l" 2>/dev/null || true; done
-    btrfs device scan --forget >/dev/null 2>&1 || true
-    rm -rf "$work"
-}}
-trap cleanup EXIT
-udevadm settle
-btrfs device scan --forget >/dev/null
-i=0
-for img in {members}; do
-    cp --sparse=always "$img" "$work/member-$i"
-    loops+=("$(losetup --find --show {losetup} "$work/member-$i")")
-    i=$((i + 1))
-done
-btrfs device scan "${{loops[@]}}" >/dev/null
-{check_before}
-mount -t btrfs -o {options} "${{loops[0]}}" "$mnt"
-status=0
-MNT="$mnt" bash -euo pipefail -c {script} > {stdout} 2> {stderr} || status=$?
-umount "$mnt"
-{check_after}
-printf %s "$status" > {status}"#,
+        "bash {pool_run} {dir} {options} {losetup} {check_when} {check} {check_status} {script} \
+         {stdout} {stderr} {status} {members}",
+        pool_run = guest_quote(&repo().join("tests/support/pool-run.sh").to_string_lossy()),
         dir = guest_quote(&run.dir.to_string_lossy()),
-        members = members.join(" "),
+        check = guest_quote(&check.to_string_lossy()),
+        check_status = guest_quote(&check_status.to_string_lossy()),
         script = guest_quote(script),
         stdout = guest_quote(&run.stdout.to_string_lossy()),
         stderr = guest_quote(&run.stderr.to_string_lossy()),
         status = guest_quote(&run.status.to_string_lossy()),
+        members = members.join(" "),
     );
     let out = guest_shell(&guest)
         .unwrap_or_else(|error| panic!("cannot run the kernel oracle in the guest: {error}"));
