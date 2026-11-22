@@ -22,7 +22,7 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-HARNESS="$REPO/../fs-linux-test-harness"
+HARNESS="${FLTH_TEST_HARNESS:-$REPO/../fs-linux-test-harness}"
 fails=0
 ok()   { echo "ok $*"; }
 fail() { echo "not ok $*" >&2; fails=$(( fails + 1 )); }
@@ -80,6 +80,7 @@ export FLTH_TEST_STUB="$sandbox/stub"
 export FLTH_TEST_GUEST_BASH="${FLTH_TEST_GUEST_BASH:-bash}"
 export FLTH_CACHE_DIR="$sandbox/cache"
 export FLTH_STATE_DIR="$sandbox/state"
+export FLTH_SHARED_MEMORY=1024M
 unset FLTH_CONFIG FLTH_KEEP_VM FLTH_GUEST FLTH_SLOT_WAIT FLTH_SLOT_BOOT_GRACE FS_BTRFS_TEST_TMPDIR
 
 reset() { rm -rf "$FLTH_CACHE_DIR/machines"; echo absent > "$FLTH_TEST_STUB/state"; : > "$FLTH_TEST_STUB/calls"; : > "$FLTH_TEST_STUB/vm-calls"; }
