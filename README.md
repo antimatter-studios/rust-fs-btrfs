@@ -36,6 +36,9 @@ issue and the test that checks it. Every pull request that changes behaviour
 updates it, and `tests/docs_describe_the_code.rs` fails a row that falls
 behind the code.
 
+Which on-disk features are read, written or refused by name, why, and the
+tests that show it, is [docs/format-support.md](docs/format-support.md).
+
 ## Command-line tools
 
 `fs.btrfs` reads a Btrfs image or device **directly**: no mount, no kernel
