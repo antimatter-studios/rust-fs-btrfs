@@ -27,7 +27,7 @@ use fs_btrfs::fs::Filesystem;
 use fs_btrfs::superblock::Superblock;
 use fs_btrfs::tree_write::stamp_checksum;
 use fs_btrfs_test_support::{oracle, temp_path};
-use fs_core::FileDevice;
+use fs_core::{BlockDevice, FileDevice};
 use std::sync::Arc;
 
 const SUPERBLOCK: usize = 0x1_0000;
@@ -213,6 +213,44 @@ fn an_encrypted_file_extent_is_refused_by_name() {
 #[test]
 fn an_otherwise_encoded_file_extent_is_refused_by_name() {
     refused_by_name("other", Encode::Other(1), "other 1");
+}
+
+/// Sharing an encoded extent with another file would spread an item this
+/// crate cannot decode, so a clone from it is refused by name and nothing
+/// is committed.
+fn clone_refused_without_a_commit(name: &str, encode: Encode) {
+    let (img, target_ino, other_ino) = image(name, encode);
+    let super_block =
+        || fs_btrfs_test_support::read_image_region(&img, SUPERBLOCK as u64, 4096).unwrap();
+    let before = super_block();
+    let device = FileDevice::open_rw(&img).unwrap();
+    let mut fs = Filesystem::mount_rw(Arc::new(device) as Arc<dyn BlockDevice>)
+        .expect("an encoded file extent does not stop a read-write mount");
+    match fs.clone_range(target_ino, 0, other_ino, 0, LEN as u64) {
+        Err(Error::UnsupportedFeature(m)) => assert!(
+            m.contains("encrypted or otherwise encoded"),
+            "blamed something else: {m}"
+        ),
+        other => panic!("expected the clone to be refused, got {other:?}"),
+    }
+    assert_eq!(
+        read_file(&fs, other_ino).expect("the destination still reads"),
+        other(),
+        "the destination's bytes"
+    );
+    drop(fs);
+    assert_eq!(super_block(), before, "a refused clone commits nothing");
+    let _ = std::fs::remove_dir_all(img.parent().unwrap());
+}
+
+#[test]
+fn cloning_an_encrypted_file_extent_is_refused_by_name() {
+    clone_refused_without_a_commit("clone-encryption", Encode::Encryption(1));
+}
+
+#[test]
+fn cloning_an_otherwise_encoded_file_extent_is_refused_by_name() {
+    clone_refused_without_a_commit("clone-other", Encode::Other(1));
 }
 
 /// Control: the untouched image reads both files, so the refusals above are
