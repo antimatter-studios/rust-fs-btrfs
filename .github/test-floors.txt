@@ -160,7 +160,8 @@ docs_describe_the_code    5
 dup_data_writes           1
 dup_mirror_fallback       7
 emptied_leaf_kernel       1
-encoded_extent_refused    3
+# Five declared cases, including refusals at both read and clone entry points (#818).
+encoded_extent_refused    5
 # Received through btrfs send --compressed-data, so the extents are
 # stored by encoded writes (#556).
 encoded_write_oracle      3
@@ -179,6 +180,7 @@ fallocate_kernel          2
 fallocate_edges_kernel    3
 fixture_magic_validation  8
 fixtures_present          2
+format_support_matrix     4
 free_space_oracle         4
 free_space_straddle       2
 fs_oracle                 13
@@ -307,7 +309,8 @@ rm_many_extents_kernel    1
 shared_tree_block_release 2
 simple_quota_oracle       3
 snapshot_shared_write     1
-space_cache_v1_kernel     2
+# Three declared cases, including the relocation refusal on a kernel-made cache (#818).
+space_cache_v1_kernel     3
 split_oracle              4
 # Every top-level write on a stale handle, the handle opened again, and two
 # cases of the C ABI, on a volume whose old root tree has been reused (#715).
