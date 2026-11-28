@@ -36,6 +36,9 @@ issue and the test that checks it. Every pull request that changes behaviour
 updates it, and `tests/docs_describe_the_code.rs` fails a row that falls
 behind the code.
 
+The [on-disk format support matrix](docs/format-support.md) lists read and
+write support, named refusals, and the tests behind each policy.
+
 ## Command-line tools
 
 `fs.btrfs` reads a Btrfs image or device **directly**: no mount, no kernel

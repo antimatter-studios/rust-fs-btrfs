@@ -4,7 +4,7 @@
 | A pool with members missing, mounted degraded (`mount_pool_degraded`); a loss some chunk cannot survive is refused at mount | Supported, read-only | Unreleased (#300) | | `pool_degraded.rs` |
 | Profiles: raid5, raid6 | Supported: read, with any one element (RAID6: any two) rebuilt from parity, and written, every write a read-modify-write of the full stripes it touches with P and Q recomputed | Unreleased (#268, #299) | | `raid56_oracle.rs`, `raid56_write_kernel.rs` |
 | Subvolumes and snapshots: listing, with id, path, parent, snapshot and read-only flags | Supported | 0.6.0; the path of one inside an ordinary directory Unreleased (#362) | | `subvol_oracle.rs` |
-| A filesystem sprouted from a seed, read across the seed and the sprout | Supported, read-only | Unreleased (#270) | | `seed_oracle.rs` |
+| A filesystem sprouted from a seed, read across the seed and the sprout | Supported with both devices present | Unreleased (#270) | | `seed_oracle.rs` |
 rename: A block group tree volume
 | A block group tree volume (`-O block-group-tree`) | Supported: read and written, with group items maintained in tree 11 | Unreleased (#559) | #270 | `block_group_tree_oracle.rs`, `block_group_tree_write_kernel.rs` |
 rename: A volume with simple quotas
@@ -19,7 +19,7 @@ rename: Scrub repair
 
 ## Writing
 
-| A volume with the v1 space cache (no free-space tree, `space_cache=v1`): read, checked and written | Supported: the cache is not kept; a commit leaves `cache_generation` behind, so the kernel discards it and rebuilds it at its next mount | Unreleased (#270) | | `space_cache_v1_kernel.rs` |
+| A volume with the v1 space cache (no free-space tree, `space_cache=v1`): read, checked and written | Supported: the cache is not kept; a commit leaves `cache_generation` behind, so the kernel discards it and rebuilds it at its next mount; relocating a block group is refused by name | Unreleased (#270) | | `space_cache_v1_kernel.rs` |
 | Copy-on-write into a checksummed file, with the replaced extents' digests removed | Supported | Unreleased (#261) | | `cow_write_oracle.rs` |
 | Copy-on-write into an extent a reflink or another item of the file shares: the copy drops this item's reference and the extent stays for the rest | Supported | Unreleased (#353) | | `cow_write_oracle.rs` |
 | A volume whose log tree holds entries | Supported in every subvolume, all in one transaction: a read-write mount replays logged file data -- overwrites in place or inside a committed extent, appends, truncates, inline rewrites at any length or compressed -- with the extents' records and checksums and each file's `nbytes` counted again from its data (the logged count may be stale bytes), files, directories, symbolic links and device, FIFO and socket nodes the log creates, hard links a file the log creates, holds in full or logs only to say it exists is given, the extended references (`INODE_EXTREF`) of a file the log holds in full, creates or logs only to say it exists, and the names of directories the log speaks for, added, removed or renamed, deleting an inode that loses its last name, in an `INODE_REF` or an `INODE_EXTREF` item; the log is read (`Filesystem::log`) and the volume opens read-only on its committed trees (`mount_ignoring_log`, like `ro,nologreplay`). Extended attributes are replayed as logged | Unreleased (#364, #375, #376, #377, #378, #379, #380, #403, #404, #405, #406, #407, #461, #462, #476, #477, #478) | #266 | `log_tree_kernel.rs` |

@@ -215,13 +215,58 @@ fn an_otherwise_encoded_file_extent_is_refused_by_name() {
     refused_by_name("other", Encode::Other(1), "other 1");
 }
 
-/// Control: the untouched image reads both files, so the refusals above are
-/// the encoding fields' doing and nothing else's.
+/// Sharing an encoded extent with another file would spread an item this
+/// crate cannot decode, so a clone from it is refused by name and nothing
+/// is committed.
+fn clone_refused_without_a_commit(name: &str, encode: Encode) {
+    let (img, target_ino, other_ino) = image(name, encode);
+    let super_block =
+        || fs_btrfs_test_support::read_image_region(&img, SUPERBLOCK as u64, 4096).unwrap();
+    let before = super_block();
+    let device = FileDevice::open_rw(&img).unwrap();
+    let mut fs = Filesystem::mount_rw(Arc::new(device))
+        .expect("an encoded file extent does not stop a read-write mount");
+    match fs.clone_range(target_ino, 0, other_ino, 0, LEN as u64) {
+        Err(Error::UnsupportedFeature(m)) => assert!(
+            m.contains("encrypted or otherwise encoded"),
+            "blamed something else: {m}"
+        ),
+        result => panic!("expected the clone to be refused, got {result:?}"),
+    }
+    assert_eq!(
+        read_file(&fs, other_ino).expect("the destination still reads"),
+        other(),
+        "the destination's bytes"
+    );
+    drop(fs);
+    assert_eq!(super_block(), before, "a refused clone commits nothing");
+    let _ = std::fs::remove_dir_all(img.parent().unwrap());
+}
+
+#[test]
+fn cloning_an_encrypted_file_extent_is_refused_by_name() {
+    clone_refused_without_a_commit("clone-encryption", Encode::Encryption(1));
+}
+
+#[test]
+fn cloning_an_otherwise_encoded_file_extent_is_refused_by_name() {
+    clone_refused_without_a_commit("clone-other", Encode::Other(1));
+}
+
+/// The same image with plain extents reads and clones the same range.
 #[test]
 fn an_unencoded_file_extent_reads() {
     let (img, target_ino, other_ino) = image("plain", Encode::Nothing);
-    let fs = Filesystem::mount(Arc::new(FileDevice::open(&img).unwrap())).unwrap();
-    assert_eq!(read_file(&fs, target_ino).unwrap(), target());
-    assert_eq!(read_file(&fs, other_ino).unwrap(), other());
+    {
+        let fs = Filesystem::mount(Arc::new(FileDevice::open(&img).unwrap())).unwrap();
+        assert_eq!(read_file(&fs, target_ino).unwrap(), target());
+        assert_eq!(read_file(&fs, other_ino).unwrap(), other());
+    }
+    let device = Arc::new(FileDevice::open_rw(&img).unwrap());
+    let mut fs = Filesystem::mount_rw(device).unwrap();
+    fs.clone_range(target_ino, 0, other_ino, 0, LEN as u64)
+        .expect("the plain extent can be cloned");
+    assert_eq!(read_file(&fs, other_ino).unwrap(), target());
+    drop(fs);
     let _ = std::fs::remove_dir_all(img.parent().unwrap());
 }
