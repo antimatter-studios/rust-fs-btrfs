@@ -5,5 +5,4 @@
 
 ### Fixed
 
-- A test tier whose harness halt leaves the VM running retries the teardown, then destroys the VM, and fails only when the VM is still not confirmed stopped.
 - The compressed-inline dirty-log fixture writes a payload zlib actually shrinks, and its producer requires the native dump to print a compressed inline extent; a focused workflow builds only the dirty-log fixtures.
