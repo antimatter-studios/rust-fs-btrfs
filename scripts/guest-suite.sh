@@ -12,10 +12,10 @@
 # against the same sources, with the same pinned toolchain.
 #
 # The toolchain and the build directory live on the VM's own disk
-# (/var/lib, /var/cache), which outlives `vm:down` and is thrown away by
-# `vm:destroy`: the first run pays a full build, later runs are
-# incremental. Source and fixtures use the host share; scratch work uses
-# the guest disk, bind-mounted at /repo/tmp. Shared-folder negative dentries
+# (/var/lib, /var/cache) and last as long as the shared guest's boot: the
+# first run on a boot pays a full build, later runs on it are incremental,
+# and both go when the guest stops. Source and fixtures use the host share;
+# scratch work uses the guest disk, bind-mounted at /repo/tmp. Shared-folder negative dentries
 # can hide a destination just published by a hard link from another process.
 set -euo pipefail
 
