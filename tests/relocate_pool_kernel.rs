@@ -27,6 +27,11 @@
 //! A member of a pool, single, DUP or mirrored, is also removed whole
 //! (#816), and the members left are judged the same way, a mirrored pool by
 //! `btrfs scrub` as well.
+//!
+//! The system group moves too, on a volume alone, off one member of a pool,
+//! and with its member's removal (#816): `btrfs inspect-internal dump-super
+//! -f` lists the new chunk, and not the old, in each attached superblock's
+//! `sys_chunk_array`.
 
 use fs_btrfs::block_group::BlockGroup;
 use fs_btrfs::chunk::block_group::SYSTEM;
@@ -683,13 +688,201 @@ fn removing_a_member_of_a_raid1c4_pool_evacuates_it() {
     removal_evacuates_a_mirrored_member("raid1c4", 4);
 }
 
-/// The system group cannot be moved yet, so the member holding it is refused
-/// before any other group on it is touched.
+/// The one system block group of `fs`.
+fn system_group(fs: &Filesystem) -> BlockGroup {
+    let groups: Vec<BlockGroup> = fs
+        .block_groups()
+        .unwrap()
+        .into_iter()
+        .filter(|g| g.flags & SYSTEM != 0)
+        .collect();
+    assert_eq!(groups.len(), 1, "one system group: {groups:?}");
+    groups[0]
+}
+
+/// The logical address of every chunk `btrfs inspect-internal dump-super -f`
+/// lists in the `sys_chunk_array` of the superblock on `image`.
+fn dumped_system_chunks(image: &Path) -> BTreeSet<u64> {
+    let dump = oracle("btrfs")
+        .args(["inspect-internal", "dump-super", "-f"])
+        .arg(image)
+        .output();
+    assert!(
+        dump.status.success(),
+        "btrfs inspect-internal dump-super: {}",
+        String::from_utf8_lossy(&dump.stderr)
+    );
+    String::from_utf8_lossy(&dump.stdout)
+        .lines()
+        .filter_map(|line| line.split_once("(FIRST_CHUNK_TREE CHUNK_ITEM "))
+        .map(|(_, rest)| {
+            let (at, _) = rest.split_once(')').expect("a closed key");
+            at.parse().expect("a chunk's logical address")
+        })
+        .collect()
+}
+
+/// The kernel writes the files a system group's relocation must keep to
+/// `image`, and their manifest is returned.
+fn kernel_files(image: &Path) -> BTreeMap<String, String> {
+    let wrote = guest_kernel_write_ok(
+        &image.to_string_lossy(),
+        "the kernel writes the files the system relocation must keep",
+        &format!(
+            "mkdir \"$MNT/files\"\n\
+             for i in $(seq 1 40); do head -c 8192 /dev/urandom > \"$MNT/files/f$i\"; done\n\
+             head -c 3000000 /dev/urandom > \"$MNT/large.bin\"\n\
+             sync\n{MANIFEST}"
+        ),
+    );
+    let files = manifest(&wrote);
+    assert_eq!(files.len(), 41, "the kernel's manifest:\n{wrote}");
+    files
+}
+
+/// `btrfs check --readonly` finds `members` clean, and the kernel reads every
+/// file of `files` from them. Return what `SHOW` printed.
+fn the_kernel_reads(members: &[&PathBuf], files: &BTreeMap<String, String>) -> String {
+    let images: Vec<String> = members
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let images: Vec<&str> = images.iter().map(String::as_str).collect();
+    let read = guest_kernel_pool_read(&images, &format!("{SHOW}{MANIFEST}"));
+    assert_eq!(
+        read.check_status, 0,
+        "btrfs check --readonly does not find the volume clean:\n{}",
+        read.check
+    );
+    let out = String::from_utf8_lossy(&read.out.stdout).into_owned();
+    assert!(
+        read.out.status.success(),
+        "the kernel could not mount and read the volume:\n{out}{}",
+        String::from_utf8_lossy(&read.out.stderr)
+    );
+    assert_eq!(
+        &manifest(&out),
+        files,
+        "the kernel reads the files differently"
+    );
+    out
+}
+
+/// A volume's system group moves to a new chunk: the chunk tree is copied
+/// into it, `sys_chunk_array` names it and not the old one, and the kernel
+/// reads and then writes the volume (#816, POOL-02).
 #[test]
-fn removing_the_member_with_the_system_group_is_refused_and_writes_nothing() {
-    let scratch = Scratch::new("system");
-    let a = scratch.blank("a.img", 256 * MIB);
+fn a_relocated_system_group_takes_the_chunk_tree_and_the_system_array_with_it() {
+    let scratch = Scratch::new("system-alone");
+    let a = scratch.formatted("a.img", 256 * MIB);
+    let files = kernel_files(&a);
+
+    let mut fs = Filesystem::mount_rw(open_rw(&a)).expect("the volume mounts read-write");
+    let old = system_group(&fs);
+    assert_eq!(dumped_system_chunks(&a), BTreeSet::from([old.start]));
+    let new = fs
+        .relocate_block_group(old.start, None)
+        .unwrap_or_else(|e| panic!("relocating the system group: {e}"));
+    let moved = system_group(&fs);
+    assert_eq!(
+        (moved.start, moved.flags, moved.length),
+        (new, old.flags, old.length)
+    );
+    drop(fs);
+    let dev = FileDevice::open(&a).expect("open the volume");
+    let (sb, _) = fs_btrfs::superblock::read_superblock(&dev).expect("its superblock");
+    assert!(
+        (moved.start..moved.start + moved.length).contains(&sb.chunk_root),
+        "the chunk tree's root at {} is not in the new system group",
+        sb.chunk_root
+    );
+    assert_eq!(dumped_system_chunks(&a), BTreeSet::from([new]));
+    the_kernel_reads(&[&a], &files);
+
+    let written = guest_kernel_pool_write(
+        &[&a.to_string_lossy()],
+        "dd if=/dev/urandom of=\"$MNT/after\" bs=1M count=32 status=none\nsync\n",
+    );
+    assert!(
+        written.out.status.success(),
+        "the kernel could not write to the volume:\n{}",
+        String::from_utf8_lossy(&written.out.stderr)
+    );
+    assert_eq!(written.check_status, 0, "{}", written.check);
+    Filesystem::mount_rw(open_rw(&a)).expect("the kernel-written volume mounts read-write");
+}
+
+/// A system group moved off a member of a pool is named by every attached
+/// member's own `sys_chunk_array`, and the member can then be removed
+/// (#816, POOL-02).
+#[test]
+fn a_system_group_moved_off_a_member_is_in_every_members_system_array() {
+    let scratch = Scratch::new("system-members");
+    let a = scratch.formatted("a.img", 256 * MIB);
     let b = scratch.blank("b.img", 256 * MIB);
+    let files = kernel_files(&a);
+
+    let mut fs = Filesystem::mount_rw(open_rw(&a)).expect("the volume mounts read-write");
+    assert_eq!(fs.add_device(open_rw(&b)).expect("adding b"), 2);
+    let old = system_group(&fs);
+    assert_eq!(devices_of(&fs, old.start), BTreeSet::from([1]));
+    let new = fs
+        .relocate_block_group_off(old.start, 1)
+        .unwrap_or_else(|e| panic!("relocating the system group off device 1: {e}"));
+    assert_eq!(devices_of(&fs, new), BTreeSet::from([2]));
+    drop(fs);
+    for member in [&a, &b] {
+        assert_eq!(
+            dumped_system_chunks(member),
+            BTreeSet::from([new]),
+            "{}",
+            member.display()
+        );
+    }
+    the_kernel_reads(&[&a, &b], &files);
+}
+
+/// The member holding the system group, with data and metadata beside it, is
+/// removed in one call, and the member left is a volume of its own (#816,
+/// POOL-02).
+#[test]
+fn removing_the_member_with_the_system_group_moves_it_to_the_member_left() {
+    let scratch = Scratch::new("system-removed");
+    let a = scratch.formatted_with_metadata("a.img", 256 * MIB, "single");
+    let b = scratch.blank("b.img", 256 * MIB);
+    let files = kernel_files(&a);
+
+    let mut fs = Filesystem::mount_rw(open_rw(&a)).expect("the volume mounts read-write");
+    assert_eq!(fs.add_device(open_rw(&b)).expect("adding b"), 2);
+    let old = system_group(&fs);
+    fs.remove_device(1)
+        .unwrap_or_else(|e| panic!("removing the member with the system group: {e}"));
+    let moved = system_group(&fs);
+    assert_ne!(moved.start, old.start, "the system group did not move");
+    assert_eq!(devices_of(&fs, moved.start), BTreeSet::from([2]));
+    for (path, digest) in &files {
+        let data = fs
+            .read_path(path)
+            .expect("a manifest file, through this driver");
+        assert_eq!(&sha256_hex(&data), digest, "{path}");
+    }
+    drop(fs);
+    assert_eq!(dumped_system_chunks(&b), BTreeSet::from([moved.start]));
+    let out = the_kernel_reads(&[&b], &files);
+    assert_eq!(
+        shown_used(&out).keys().copied().collect::<Vec<_>>(),
+        [2],
+        "btrfs filesystem show lists one member:\n{out}"
+    );
+}
+
+/// A system group no other member has room for refuses the removal before
+/// anything is written.
+#[test]
+fn removing_the_system_member_without_room_elsewhere_writes_nothing() {
+    let scratch = Scratch::new("system-no-room");
+    let a = scratch.blank("a.img", 256 * MIB);
+    let b = scratch.blank("b.img", 2 * MIB);
     fs_btrfs::mkfs::format(&*open_rw(&a), &fs_btrfs::mkfs::Options::default())
         .expect("this crate's mkfs");
     let mut fs = Filesystem::mount_rw(open_rw(&a)).expect("mounts read-write");
@@ -700,9 +893,9 @@ fn removing_the_member_with_the_system_group_is_refused_and_writes_nothing() {
         .collect();
     let msg = fs
         .remove_device(1)
-        .expect_err("the device holding the system group was removed")
+        .expect_err("the system member was removed with nowhere to put its groups")
         .to_string();
-    assert!(msg.contains("system block group"), "{msg}");
+    assert!(msg.contains("has no room"), "{msg}");
     drop(fs);
     for (path, bytes) in [&a, &b].iter().zip(&before) {
         fs_btrfs_test_support::assert_image_unchanged(
