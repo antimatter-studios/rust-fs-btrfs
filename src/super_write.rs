@@ -360,6 +360,17 @@ pub fn set_bytenr(raw: &mut [u8], offset: u64) {
     put64(raw, offsets::BYTENR, offset);
 }
 
+/// Replace the superblock's `sys_chunk_array`, and its recorded size,
+/// with `array`, zeroing the rest of the field. `array` fits the field.
+/// Call before [`stamp_checksum`], which covers both.
+pub(crate) fn set_sys_chunk_array(raw: &mut [u8], array: &[u8]) {
+    use crate::superblock::{offsets as so, SYS_CHUNK_ARRAY_SIZE};
+    let field = &mut raw[so::SYS_CHUNK_ARRAY..][..SYS_CHUNK_ARRAY_SIZE];
+    field.fill(0);
+    field[..array.len()].copy_from_slice(array);
+    raw[so::SYS_CHUNK_ARRAY_SIZE..][..4].copy_from_slice(&(array.len() as u32).to_le_bytes());
+}
+
 /// Compute and store the superblock's checksum.
 ///
 /// Over everything after the checksum itself, so it can only be done
