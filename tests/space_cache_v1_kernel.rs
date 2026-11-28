@@ -27,10 +27,11 @@
 // deprecation release (`layers::BtrfsVolume` replaces them).
 #![allow(deprecated)]
 
+use fs_btrfs::error::Error;
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
-    assert_btrfs_check_clean, dump_super, dump_tree, guest_kernel_write_ok, oracle, sha256_hex,
-    temp_path,
+    assert_btrfs_check_clean, dump_super, dump_tree, guest_kernel_write_ok, oracle,
+    read_image_region, sha256_hex, temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};
@@ -235,4 +236,33 @@ fn a_write_leaves_the_cache_for_the_kernel_to_rebuild() {
     let fs = mount(&image);
     assert_eq!(fs.read_path("/ours.bin").unwrap(), ours);
     assert_eq!(fs.read_path("/big.bin").unwrap(), big);
+}
+
+/// Moving a block group has to rewrite the free space recorded for it, and
+/// on this volume that record is the v1 cache, which this crate does not
+/// keep. So a data group is refused by name and nothing is committed.
+#[test]
+fn relocating_a_data_group_is_refused_without_committing() {
+    let scratch = Scratch::new("space-cache-v1-relocate");
+    let image = scratch.image();
+    let superblock = || read_image_region(&image, 0x1_0000, 4096).unwrap();
+    let before = superblock();
+
+    let mut fs = mount_rw(&image);
+    let group = fs
+        .block_groups()
+        .unwrap()
+        .into_iter()
+        .find(|g| g.holds_data() && !g.holds_metadata())
+        .expect("the volume has a data block group");
+    match fs.relocate_block_group(group.start, None) {
+        Err(Error::UnsupportedFeature(why)) => assert!(
+            why.contains("no free-space tree"),
+            "blamed something else: {why}"
+        ),
+        other => panic!("expected the relocation to be refused, got {other:?}"),
+    }
+    drop(fs);
+    assert_eq!(superblock(), before, "a refused relocation commits nothing");
+    assert_btrfs_check_clean(&image, "after the refused relocation");
 }
