@@ -28,7 +28,7 @@
   group already in the target profile where it is, as the kernel's soft
   mode does; `Balance::selects` answers for one group and
   `balance::profile_bits` gives a profile's chunk type bits.
-- **What a relocation refuses**, before anything is written: a system group, any conversion but
+- **What a relocation refuses**, before anything is written: a system group's conversion, any conversion but
   a single data group's to DUP, a group of any profile but single, a
   volume of more than one device, with no free-space tree or with a block
   group tree, a checksummed file's sector with no checksum, snapshot-shared

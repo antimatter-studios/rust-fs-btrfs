@@ -89,8 +89,13 @@ enum Membership<'a> {
     /// A chunk is allocated or removed (#397): for each `(devid,
     /// bytes_used)`, the device's chunks now take `bytes_used`, which the
     /// chunk tree's device item records and the device's superblock copy of
-    /// it has to agree with. A mirrored chunk changes several devices.
-    BytesUsed(&'a [(u64, u64)]),
+    /// it has to agree with. A mirrored chunk changes several devices. A
+    /// system chunk also changes `sys_chunk_array`, which every member's
+    /// superblock then takes whole (#816).
+    Chunks {
+        used_on: &'a [(u64, u64)],
+        sys_chunk_array: Option<&'a [u8]>,
+    },
 }
 
 /// One tree block, built and placed, waiting to be written.
@@ -198,17 +203,24 @@ impl Filesystem {
         )
     }
 
-    /// [`Filesystem::commit`], setting the `bytes_used` of each `(devid,
-    /// bytes_used)` in `used_on` in that device's superblock copy of its
-    /// device item: a chunk allocated or removed (#397). The transaction's
-    /// chunk tree carries the same numbers in the devices' items.
-    pub(crate) fn commit_bytes_used(
+    /// [`Filesystem::commit`] for a chunk allocated or removed (#397):
+    /// setting the `bytes_used` of each `(devid, bytes_used)` in `used_on`
+    /// in that device's superblock copy of its device item, and, for a
+    /// system chunk, every superblock's `sys_chunk_array` to
+    /// `sys_chunk_array` (#816). The transaction's chunk tree carries the
+    /// same numbers in the devices' items, and the same chunks.
+    pub(crate) fn commit_chunks(
         &self,
         blocks: &[PlacedBlock],
         commit: &Commit,
         used_on: &[(u64, u64)],
+        sys_chunk_array: Option<&[u8]>,
     ) -> Result<()> {
-        self.commit_with(blocks, commit, 0, Membership::BytesUsed(used_on), false)
+        let membership = Membership::Chunks {
+            used_on,
+            sys_chunk_array,
+        };
+        self.commit_with(blocks, commit, 0, membership, false)
     }
 
     /// [`Filesystem::commit`], also emptying the superblock's log: the
@@ -455,7 +467,14 @@ impl Filesystem {
                     raw[at..at + 8].copy_from_slice(&size.to_le_bytes());
                 }
             }
-            if let Membership::BytesUsed(used_on) = membership {
+            if let Membership::Chunks {
+                sys_chunk_array: Some(array),
+                ..
+            } = membership
+            {
+                super_write::set_sys_chunk_array(&mut raw, array);
+            }
+            if let Membership::Chunks { used_on, .. } = membership {
                 let at = so::DEV_ITEM + dev_item_offsets::DEVID;
                 let own = u64::from_le_bytes(raw[at..at + 8].try_into().expect("8 bytes"));
                 if let Some(&(_, bytes_used)) = used_on.iter().find(|&&(id, _)| id == own) {
@@ -479,7 +498,7 @@ impl Filesystem {
         }
         // A count for a device no superblock written here carries would be
         // a change the chunk tree records and no superblock does.
-        if let Membership::BytesUsed(used_on) = membership {
+        if let Membership::Chunks { used_on, .. } = membership {
             if used_set != used_on.len() {
                 return Err(Error::UnsupportedFeature(format!(
                     "the bytes used of {} device(s) change, {used_on:?}, and {used_set} of \

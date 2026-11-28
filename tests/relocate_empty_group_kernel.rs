@@ -19,7 +19,7 @@
 
 use fs_btrfs::block_group::BlockGroup;
 use fs_btrfs::fs::Filesystem;
-use fs_btrfs::Error;
+use fs_btrfs::{ChunkProfile, Error};
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
     temp_path, tree_item_header,
@@ -174,9 +174,14 @@ fn a_group_this_does_not_relocate_is_refused_before_anything_is_written() {
         .into_iter()
         .find(|g| g.flags & fs_btrfs::chunk::block_group::SYSTEM != 0)
         .expect("a system group");
+    // A system group moves in its own profile (#816), and converts to none.
+    let other = match ChunkProfile::from_type(system.flags).unwrap() {
+        ChunkProfile::Single => ChunkProfile::Dup,
+        _ => ChunkProfile::Single,
+    };
     let err = fs
-        .relocate_block_group(system.start, None)
-        .expect_err("a system group is refused");
+        .relocate_block_group(system.start, Some(other))
+        .expect_err("a system group's conversion is refused");
     assert!(
         matches!(&err, Error::UnsupportedFeature(why) if why.contains("system")
             && why.contains("chunk array")),
