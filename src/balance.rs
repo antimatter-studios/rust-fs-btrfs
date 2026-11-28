@@ -2351,7 +2351,7 @@ mod tests {
 
         #[test]
         fn metadata_evacuation_refuses_a_snapshot_shared_tree_block_without_writing() {
-            use fs_btrfs_test_support::dump_tree;
+            use fs_btrfs_test_support::{dump_tree, shared_metadata_block};
             use fs_core::{BlockDevice, FileDevice};
             use std::sync::Arc;
 
@@ -2359,25 +2359,8 @@ mod tests {
             // btrfs-progs, rather than our extent reader, identifies a
             // tree block whose extent record counts multiple references.
             let dump = dump_tree(&image.path(), "extent");
-            let lines: Vec<_> = dump.lines().collect();
-            let shared = lines
-                .windows(2)
-                .find_map(|pair| {
-                    let key = pair[0].split("key (").nth(1)?;
-                    let mut words = key.split_whitespace();
-                    let address = words.next()?.parse::<u64>().ok()?;
-                    if words.next()? != "METADATA_ITEM" {
-                        return None;
-                    }
-                    let refs = pair[1]
-                        .split_whitespace()
-                        .skip_while(|w| *w != "refs")
-                        .nth(1)?
-                        .parse::<u64>()
-                        .ok()?;
-                    (refs > 1).then_some(address)
-                })
-                .expect("the kernel snapshot must share a tree block");
+            let shared =
+                shared_metadata_block(&dump).expect("the kernel snapshot must share a tree block");
             let device = Arc::new(FileDevice::open_rw(image.path()).unwrap());
             let mut fs = Filesystem::mount_rw(device as Arc<dyn BlockDevice>).unwrap();
             let group = fs
