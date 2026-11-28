@@ -47,8 +47,9 @@
 //!    snapshot-shared references into per-subvolume data references, files its
 //!    checksums under the new sectors, and carries the free-space tree and
 //!    both groups' `used` with it.
-//!    For metadata, every tree block is copied out of the old group in
-//!    one transaction (#578), with the old group excluded from allocation.
+//!    For metadata and system groups, every tree block is copied out of the
+//!    old group in one transaction (#578), with the old group excluded from
+//!    allocation: a system group's are the chunk tree's.
 //! 3. **The old group goes**: its chunk item, device extents, block group
 //!    item and free-space records, and `bytes_used` lowered again. Metadata
 //!    allocation still excludes it during this final transaction.
@@ -63,8 +64,12 @@
 //! metadata group has room, which is how
 //! [`Filesystem::remove_device`] empties a device before it leaves (#816).
 //!
-//! Besides everything above, it refuses a system group, a conversion to
-//! another profile but a single data or metadata group's to DUP or a DUP
+//! A system group's chunk is also named by every superblock's
+//! `sys_chunk_array`, which the commit allocating the new chunk adds it to
+//! and the commit removing the old one drops that from (#816).
+//!
+//! Besides everything above, it refuses a system group's conversion, a
+//! conversion to another profile but a single data or metadata group's to DUP or a DUP
 //! one's to single (#587, #588), a group of any other profile but single,
 //! DUP, RAID1, RAID1C3 and RAID1C4, a group with a stripe on a device
 //! the mount does not write (a seed's), one with no free-space tree, and
@@ -85,16 +90,19 @@
 //! selects groups by kind, profile and usage, and names the profile they
 //! convert to, and every group selected is relocated in turn. The
 //! selection is made once and checked whole before the first group moves.
+//! A balance that selects a system group is refused.
 
 use crate::block_group::BlockGroup;
 use crate::chunk::{
-    block_group as bg, key_type, objectid, ChunkProfile, DiskKey, DEFAULT_STRIPE_LEN,
+    block_group as bg, edit_sys_chunk_array, key_type, objectid, ChunkProfile, DiskKey,
+    DEFAULT_STRIPE_LEN, DISK_KEY_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::fs::{file_extent as fe, Filesystem, EXTENT_DATA_KEY, EXTENT_PREALLOC, EXTENT_REGULAR};
 use crate::inode::{Inode, INODE_ITEM_KEY, INODE_NODATASUM};
 use crate::leaf_edit::OwnedItem;
 use crate::super_write::Commit;
+use crate::superblock::SYS_CHUNK_ARRAY_SIZE;
 use crate::transaction::{DataWrite, ItemEdit, RecordEdit};
 use std::collections::BTreeMap;
 
@@ -358,6 +366,12 @@ impl Filesystem {
             }
         }
         for (group, convert) in &selected {
+            if group.flags & bg::SYSTEM != 0 {
+                return Err(Error::UnsupportedFeature(format!(
+                    "a balance does not move the system block group at {}",
+                    group.start
+                )));
+            }
             self.refuse_unrelocatable(group, *convert)?;
         }
         let mut out = Vec::with_capacity(selected.len());
@@ -371,7 +385,7 @@ impl Filesystem {
         Ok(out)
     }
 
-    /// Relocate the data or metadata block group at `start` into a new
+    /// Relocate the data, metadata or system block group at `start` into a new
     /// chunk of its own profile, or of `profile` when that converts a
     /// single data or metadata group to DUP or a DUP one to single, and
     /// return where the new group is (#397, #493, #580, #586, #587, #588).
@@ -408,7 +422,7 @@ impl Filesystem {
             None => group.flags,
         };
         let new = self.allocate_chunk(flags, group.length)?;
-        if group.holds_metadata() {
+        if holds_tree_blocks(&group) {
             // Allocation commits while the old metadata is still in use.
             // Only after that can copy-on-write allocate in the new chunk.
             self.copy_tree_blocks_out_of(start)?;
@@ -493,8 +507,9 @@ impl Filesystem {
             .map(|&start| self.block_group_at(start))
             .collect::<Result<Vec<_>>>()?;
         // The data groups' moves write tree blocks, which the metadata
-        // groups' moves then take with them.
-        groups.sort_by_key(BlockGroup::holds_metadata);
+        // groups' moves then take with them, and every move edits the chunk
+        // tree, which the system group's move takes last.
+        groups.sort_by_key(|g| (g.flags & bg::SYSTEM != 0, g.holds_metadata()));
 
         let others: Vec<u64> = self
             .writable_pool
@@ -552,13 +567,14 @@ impl Filesystem {
             .collect()
     }
 
-    /// Copy every tree block in the metadata group at `start` out of it,
-    /// in one committed transaction (#578).
+    /// Copy every tree block in the metadata or system group at `start` out
+    /// of it, in one committed transaction (#578, #816).
     ///
     /// Each tree block reachable from the superblock whose address lies in
     /// the group is made dirty, with the group kept out of the tree block
     /// allocator (#574), so the commit's copy-on-write rewrites it and its
-    /// path to its tree's root somewhere else: parents, `ROOT_ITEM`s and
+    /// path to its tree's root somewhere else, the chunk tree's into another
+    /// system group: parents, `ROOT_ITEM`s and
     /// the superblock's root pointers are re-pointed, each block's
     /// `METADATA_ITEM` moves, and the free-space tree and both groups'
     /// `used` follow, as for any commit. The group itself stays, empty of
@@ -568,11 +584,11 @@ impl Filesystem {
     ///
     /// [`Error::ReadOnly`] unless mounted with [`Filesystem::mount_rw`],
     /// [`Error::NotFound`] when no block group starts at `start`, and
-    /// [`Error::UnsupportedFeature`] for a group that is not a metadata
-    /// group or is a system one, a mixed data and metadata group, a volume
+    /// [`Error::UnsupportedFeature`] for a group that is not a metadata or
+    /// system group, a mixed data and metadata group, a volume
     /// with a log tree to replay, or a group containing a shared tree
-    /// block, each before anything is written; and when no other metadata
-    /// group has room for the copies.
+    /// block, each before anything is written; and when no other group of its
+    /// kind has room for the copies.
     pub fn copy_tree_blocks_out_of(&mut self, start: u64) -> Result<()> {
         self.require_writable()?;
         let group = self.block_group_at(start)?;
@@ -594,10 +610,10 @@ impl Filesystem {
     /// relocation allocates its replacement chunk, and find its tree blocks.
     fn metadata_evacuation_blocks(&self, group: &BlockGroup) -> Result<Vec<u64>> {
         let start = group.start;
-        if !group.holds_metadata() || group.flags & bg::SYSTEM != 0 {
+        if !holds_tree_blocks(group) {
             return Err(Error::UnsupportedFeature(format!(
-                "the group at {start} is not a metadata group, so it holds no tree blocks \
-                 to copy out"
+                "the group at {start} is not a metadata or system group, so it holds no \
+                 tree blocks to copy out"
             )));
         }
         if group.holds_data() {
@@ -776,13 +792,9 @@ impl Filesystem {
         profile: Option<ChunkProfile>,
     ) -> Result<Vec<DataExtent>> {
         if group.flags & bg::SYSTEM != 0 {
-            return Err(Error::UnsupportedFeature(format!(
-                "the system block group at {} holds the chunk tree, which the superblock's \
-                 chunk array also names, and relocating it is not implemented",
-                group.start
-            )));
+            self.refuse_system_relocation(group, profile)?;
         }
-        if group.holds_metadata() {
+        if holds_tree_blocks(group) {
             self.metadata_evacuation_blocks(group)?;
         } else {
             self.refuse_unenumerable(group)?;
@@ -845,7 +857,7 @@ impl Filesystem {
         // A block group tree volume keeps its group items in tree 11, where
         // the new group's item is put and the old one's deleted
         // (`block_group_tree_id`, #559).
-        if group.holds_metadata() {
+        if holds_tree_blocks(group) {
             return Ok(Vec::new());
         }
         let extents = self.data_extents_in(group)?;
@@ -860,6 +872,36 @@ impl Filesystem {
             )));
         }
         Ok(extents)
+    }
+
+    /// Refuse a system group's conversion, and a relocation the
+    /// superblock's chunk array has no room for: it names the new chunk and
+    /// the old until the old one is removed.
+    fn refuse_system_relocation(
+        &self,
+        group: &BlockGroup,
+        profile: Option<ChunkProfile>,
+    ) -> Result<()> {
+        let own = ChunkProfile::from_type(group.flags)?;
+        if profile.is_some_and(|p| p != own) {
+            return Err(Error::UnsupportedFeature(format!(
+                "the system block group at {} holds the chunk tree, which the superblock's \
+                 chunk array also names, and converting its profile is not implemented",
+                group.start
+            )));
+        }
+        let chunk = self.map.chunk_for(group.start).ok_or_else(|| {
+            Error::UnsupportedFeature(format!("no chunk maps the block group at {}", group.start))
+        })?;
+        let entry = DISK_KEY_SIZE + chunk.encoded_len();
+        if self.sb.sys_chunk_array.len() + entry > SYS_CHUNK_ARRAY_SIZE {
+            return Err(Error::UnsupportedFeature(format!(
+                "the superblock's chunk array has no room to name a second system chunk \
+                 beside the one at {}",
+                group.start
+            )));
+        }
+        Ok(())
     }
 
     /// Refuse an extent with a sector a checksummed item names and the
@@ -1013,6 +1055,18 @@ impl Filesystem {
             .iter()
             .map(|&(devid, physical)| (devid, physical, uuids[&devid]))
             .collect();
+        let item = chunk_item(length, flags, self.sb.sectorsize, &stripe_list);
+        // The superblock's chunk array names every system chunk (#816).
+        let system = (flags & bg::SYSTEM != 0)
+            .then(|| {
+                edit_sys_chunk_array(
+                    &self.sb.sys_chunk_array,
+                    self.sb.sectorsize,
+                    None,
+                    Some((logical, &item)),
+                )
+            })
+            .transpose()?;
         tree_edits.push((
             objectid::CHUNK_TREE,
             ItemEdit::Put(OwnedItem {
@@ -1021,7 +1075,7 @@ impl Filesystem {
                     key_type: key_type::CHUNK_ITEM,
                     offset: logical,
                 },
-                data: chunk_item(length, flags, self.sb.sectorsize, &stripe_list),
+                data: item,
             }),
         ));
         for &(devid, physical) in &stripes {
@@ -1073,7 +1127,7 @@ impl Filesystem {
                 }),
             ));
         }
-        self.commit_chunk_change(tree_edits, &used_on)?;
+        self.commit_chunk_change(tree_edits, &used_on, system.as_deref())?;
         Ok(logical)
     }
 
@@ -1167,16 +1221,29 @@ impl Filesystem {
         for key in self.free_space_keys(&group)? {
             tree_edits.push((objectid::FREE_SPACE_TREE, ItemEdit::Delete(key)));
         }
-        self.commit_chunk_change(tree_edits, &used_on)
+        let system = (group.flags & bg::SYSTEM != 0)
+            .then(|| {
+                edit_sys_chunk_array(
+                    &self.sb.sys_chunk_array,
+                    self.sb.sectorsize,
+                    Some(start),
+                    None,
+                )
+            })
+            .transpose()?;
+        self.commit_chunk_change(tree_edits, &used_on, system.as_deref())
     }
 
     /// Plan, render and commit `tree_edits`, with the chunks of each
     /// `(devid, bytes_used)` in `used_on` taking `bytes_used` in that
-    /// device's superblock device item as in the chunk tree's, then remount.
+    /// device's superblock device item as in the chunk tree's, and every
+    /// superblock's chunk array `sys_chunk_array` when a system chunk
+    /// changes, then remount.
     fn commit_chunk_change(
         &mut self,
         tree_edits: Vec<(u64, ItemEdit)>,
         used_on: &[(u64, u64)],
+        sys_chunk_array: Option<&[u8]>,
     ) -> Result<()> {
         let generation = self.sb.generation.checked_add(1).ok_or_else(|| {
             Error::UnsupportedFeature("the generation counter is exhausted".into())
@@ -1218,7 +1285,7 @@ impl Filesystem {
                 })?,
             ),
         };
-        self.commit_bytes_used(
+        self.commit_chunks(
             &blocks,
             &Commit {
                 generation,
@@ -1230,6 +1297,7 @@ impl Filesystem {
                 ..Default::default()
             },
             used_on,
+            sys_chunk_array,
         )?;
         *self = self.remount_rw()?;
         Ok(())
@@ -1772,6 +1840,12 @@ struct DeviceSpace {
     total: u64,
     /// Its extents, each `(physical, length)`.
     taken: Vec<(u64, u64)>,
+}
+
+/// Whether `group` holds tree blocks: a metadata group, or a system one,
+/// which holds the chunk tree's.
+fn holds_tree_blocks(group: &BlockGroup) -> bool {
+    group.holds_metadata() || group.flags & bg::SYSTEM != 0
 }
 
 /// How many stripes a new chunk of `flags` has: one for each copy.
