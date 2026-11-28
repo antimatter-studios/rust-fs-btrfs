@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# vm-slot-after-a-run.sh — a test run ends its harness session however it
+# vm-down-after-a-run.sh — a test run ends its harness session however it
 # ends, leaving the shared guest available to the next run (#141).
 #
 # THE LEAK. An oracle or kernel test boots the VM from inside its own
@@ -18,7 +18,7 @@
 # And the negative arm: a run must never end another repository's
 # session or stop the shared guest while that session is active.
 #
-#   bash tests/scripts/vm-slot-after-a-run.sh
+#   bash tests/scripts/vm-down-after-a-run.sh
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,13 +32,13 @@ fail() { echo "not ok $*" >&2; fails=$(( fails + 1 )); }
 for need in scripts/vm.sh scripts/vm-session.sh tests/stubs/engine.sh; do
     if [ ! -f "$HARNESS/$need" ]; then
         echo "not ok the fs-linux-test-harness sibling has no $need -- run 'chore siblings'" >&2
-        echo "FAIL  vm-slot-after-a-run could not run" >&2
+        echo "FAIL  vm-down-after-a-run could not run" >&2
         exit 1
     fi
 done
 
 mkdir -p "$REPO/tmp"
-sandbox="$(mktemp -d "$REPO/tmp/vm-slot-after-a-run.XXXXXX")"
+sandbox="$(mktemp -d "$REPO/tmp/vm-down-after-a-run.XXXXXX")"
 trap 'rm -rf "$sandbox"' EXIT
 
 # The layout test.sh resolves its sibling from: <dir>/repo beside
@@ -84,7 +84,7 @@ export FLTH_TEST_STUB="$sandbox/stub"
 export FLTH_TEST_GUEST_BASH="${FLTH_TEST_GUEST_BASH:-bash}"
 export FLTH_CACHE_DIR="$sandbox/cache"
 export FLTH_STATE_DIR="$sandbox/state"
-unset FLTH_CONFIG FLTH_KEEP_VM FLTH_GUEST FLTH_SLOT_WAIT FLTH_SLOT_BOOT_GRACE FS_BTRFS_TEST_TMPDIR
+unset FLTH_CONFIG FLTH_GUEST FS_BTRFS_TEST_TMPDIR
 unset FLTH_SHARED_MEMORY FLTH_SHARED_CPUS FLTH_SHARED_DISK
 export FLTH_CONFIG="$SUT/fs-linux-test-harness.toml"
 # The harness's memory admission, at CI's 4 GiB guest, answered by this guard
@@ -215,7 +215,7 @@ fi
 give_host_memory "$sandbox" 65536
 
 if [ "$fails" -gt 0 ]; then
-    echo "FAIL  $fails vm-slot-after-a-run violation(s)" >&2
+    echo "FAIL  $fails vm-down-after-a-run violation(s)" >&2
     exit 1
 fi
 echo "PASS  test runs end their own session and leave the shared guest to other runs"
