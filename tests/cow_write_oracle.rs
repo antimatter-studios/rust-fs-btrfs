@@ -32,7 +32,7 @@
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    sha256_hex, temp_path, tree_item_header,
+    sha256_hex, temp_path, tree_item_count, tree_item_header,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::collections::{BTreeMap, BTreeSet};
@@ -3463,6 +3463,13 @@ fn a_write_emptying_the_checksum_trees_first_leaf_removes_it_and_the_checker_agr
     );
 }
 
+/// How many `EXTENT_DATA` items the file system tree lists for inode `ino`:
+/// the extents the file has, which `filefrag` can hide by merging
+/// neighbours.
+fn extent_item_count(image: &Path, ino: u64) -> usize {
+    tree_item_count(&dump_tree(image, "5"), &format!("key ({ino} EXTENT_DATA "))
+}
+
 /// Bytes the multi-way split's write puts in one file: 3072 crc32c
 /// digests on 4 KiB sectors, more than three 4 KiB checksum leaves hold
 /// (about 990 each), so the one leaf they land in divides four ways.
@@ -3491,14 +3498,13 @@ fn one_overwrite_removes_old_checksum_leaves_and_splits_the_receiving_leaf_as_of
     );
     let image = scratch.image();
     let before = kernel_map(&image, "before the combined overwrite", &["a.bin", "b.bin"]);
-    assert_eq!(
-        before["a.bin"].1.len(),
-        1,
-        "the kernel must make one extent so its replacement inserts all 3072 digests together"
-    );
+    // `filefrag` merges extents that are physically adjacent, so it cannot
+    // say how many extent items the kernel wrote: under load the same 12 MiB
+    // can be one item or two neighbours. The count comes from the tree
+    // itself, below, and the replacement is judged against it.
     assert!(
-        !before["a.bin"].1[0].shared,
-        "the old extent must be unshared so the overwrite releases its digests"
+        before["a.bin"].1.iter().all(|e| !e.shared),
+        "the old extents must be unshared so the overwrite releases their digests"
     );
     let released = mapped_ranges(&before["a.bin"].1, MULTI_LEAF_LEN);
     let original = csum_tree(&image);
@@ -3529,6 +3535,11 @@ fn one_overwrite_removes_old_checksum_leaves_and_splits_the_receiving_leaf_as_of
     let a = ino_of(&fs, "a.bin");
     let inode = fs.read_inode(a).unwrap();
     assert_eq!(inode.size, MULTI_LEAF_LEN, "this must be an overwrite");
+    let items_before = extent_item_count(&image, a);
+    assert!(
+        items_before >= 1,
+        "the tree lists no extent item for a.bin before the overwrite"
+    );
     assert_eq!(
         inode.flags & (fs_btrfs::write::INODE_NODATACOW | fs_btrfs::write::INODE_NODATASUM),
         0,
@@ -3573,12 +3584,19 @@ fn one_overwrite_removes_old_checksum_leaves_and_splits_the_receiving_leaf_as_of
         after["b.bin"], before["b.bin"],
         "the control file's bytes and physical mapping must stay unchanged"
     );
+    // The overwrite writes one extent for each extent item it replaces, so
+    // the count follows what the kernel made, not a fixed one.
     assert_eq!(
-        after["a.bin"].1.len(),
-        1,
-        "the replacement must insert one extent's 3072 digests"
+        extent_item_count(&image, a),
+        items_before,
+        "the replacement must write one extent for each of the {items_before} it replaces"
     );
     let written = mapped_ranges(&after["a.bin"].1, MULTI_LEAF_LEN);
+    assert_eq!(
+        written.iter().map(|&(s, e)| e - s).sum::<u64>(),
+        MULTI_LEAF_LEN,
+        "the replacement must insert all 3072 digests, one for each 4 KiB sector:\n{written:?}"
+    );
     assert!(
         written.iter().all(|&(s, e)| {
             s >= receiving_first && released.iter().all(|&(rs, re)| e <= rs || re <= s)
