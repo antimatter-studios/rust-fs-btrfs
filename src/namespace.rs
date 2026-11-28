@@ -908,10 +908,16 @@ impl Filesystem {
                 })?,
             ),
         };
+        // No `ROOT_ITEM` names the chunk tree: a change that moves its
+        // root, as copying it out of a system group does (#816), has to say
+        // so in the superblock.
+        let chunk_root = self.planned_chunk_root(&plan);
         let commit = Commit {
             generation,
             root,
             bytes_used,
+            chunk_root,
+            chunk_root_generation: chunk_root.map(|_| generation),
             invalidate_free_space_tree: false,
             ..Default::default()
         };
