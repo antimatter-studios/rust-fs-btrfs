@@ -149,7 +149,8 @@ compression_oracle        3
 # The same over a whole item whose extent is shared adds two (#779).
 # One no-holes case has another file reflink that extent (#814).
 cow_write_oracle          43
-crash_consistency         3
+# A write across preallocation cut after every device write adds one (#814).
+crash_consistency         4
 csum_oracle               6
 csum_width_populated      1
 dedupe_kernel             1
