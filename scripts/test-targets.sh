@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # test-targets.sh unit|images|oracle|kernel|kernel-new — print the
-# `cargo test` target arguments for one tier of the suite.
+# Cargo target arguments followed by libtest filters for one tier.
 #
 #   unit    the library and every tests/*.rs that reaches neither a
 #           fixture nor the VM: no tool, no kernel, no harness
@@ -36,9 +36,10 @@
 # `chore test:oracle` and `chore test:kernel` together run each file
 # once.
 #
-# Library tests that need a fixture or the VM live in modules named
-# `needs_host`; `unit` excludes them with cargo's name filter, and the
-# whole-suite release run (`chore test`) runs them with the VM up.
+# The top-level files in tests/main.rs run as suite::<file>::<test>.
+# Exclude modules outside the requested tier so unit can select --lib
+# and the integration binary in the same Cargo invocation.
+# Library tests that need a fixture or VM live in needs_host modules.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -62,25 +63,26 @@ if [ "$tier" = kernel-new ]; then
     printf '%s\n' "${args[@]}"
     exit 0
 fi
+
+case "$tier" in
+    unit) args=(--lib --test fuzz_decoders --test main) ;;
+    images|oracle|kernel) args=(--test main) ;;
+    *) echo "usage: test-targets.sh unit|images|oracle|kernel|kernel-new" >&2; exit 2 ;;
+esac
+filters=()
+[ "$tier" != unit ] || filters+=(--skip needs_host::)
+selected=0
 for f in "$REPO"/tests/*.rs; do
     name="$(basename "$f" .rs)"
+    case "$name" in main|fuzz_decoders) continue ;; esac
+
     case "$tier" in
-        unit) grep -qE "$HOST" "$f" || args+=(--test "$name") ;;
-        images)
-            if grep -qE "$HOST" "$f" && ! grep -qE "$VM" "$f"; then
-                args+=(--test "$name")
-            fi
-            ;;
-        oracle)
-            if grep -qE "$TOOL" "$f" && ! grep -qE "$KERNEL" "$f"; then
-                args+=(--test "$name")
-            fi
-            ;;
-        kernel) grep -qE "$KERNEL" "$f" && args+=(--test "$name") ;;
-        *) echo "usage: test-targets.sh unit|images|oracle|kernel|kernel-new" >&2; exit 2 ;;
+        unit)   if ! grep -qE "$HOST" "$f"; then selected=1; continue; fi ;;
+        images) if grep -qE "$HOST" "$f" && ! grep -qE "$VM" "$f"; then selected=1; continue; fi ;;
+        oracle) if grep -qE "$TOOL" "$f" && ! grep -qE "$KERNEL" "$f"; then selected=1; continue; fi ;;
+        kernel) if grep -qE "$KERNEL" "$f"; then selected=1; continue; fi ;;
     esac
+    filters+=(--skip "suite::$name::")
 done
-case "$tier" in
-    unit) printf '%s\n' --lib "${args[@]}" -- --skip needs_host:: ;;
-    *) printf '%s\n' "${args[@]}" ;;
-esac
+[ "$selected" = 1 ] || { echo "test-targets.sh: no modules in tier $tier" >&2; exit 1; }
+printf '%s\n' "${args[@]}" -- "${filters[@]}"

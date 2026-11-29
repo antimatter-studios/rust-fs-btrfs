@@ -1,8 +1,6 @@
 //! Fixture-free CLI contracts for extended-attribute inspection (#416).
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 
 #[test]
 fn xattr_help_man_page_and_completions_describe_the_verb() {

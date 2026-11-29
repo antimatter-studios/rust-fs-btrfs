@@ -282,11 +282,13 @@ instead — the same sources, compiled and run inside the guest.
 | `chore test:vm` | the whole suite compiled and run inside the guest |
 | `chore test:scripts` | the shell tests |
 
-Which tier a test belongs to is derived from the test itself
-(`scripts/test-targets.sh`), not from a list someone maintains: a suite is in the
-gate the moment its file is committed. The previous arrangement named every suite
-by hand in the workflow, and two suites that arrived after the list ran nowhere
-at all ([#70][i70]).
+Register each new integration test file in `tests/main.rs`.
+`scripts/test-targets.sh` derives its tier from the test source. CI checks the
+registration and the execution floor for each suite so every suite reaches the
+gate ([#70][i70]).
+
+To run one module, pass its name as a filter, for example
+`scripts/test.sh --locked --test main suite::read_path_cost::`.
 
 [i70]: https://github.com/antimatter-studios/rust-fs-btrfs/issues/70
 

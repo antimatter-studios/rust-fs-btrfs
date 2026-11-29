@@ -6,9 +6,7 @@
 //! the files around it as the kernel first wrote them. Both judgements run
 //! in the harness VM.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::copy_sparse;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, fixture, guest_kernel_read_ok, guest_kernel_write_ok, oracle,

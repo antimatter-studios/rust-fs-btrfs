@@ -722,7 +722,7 @@ tasks:
     cmds:
       - scripts/tools.sh --check
       - test-disks/build-fixtures.sh --check
-      - 'scripts/disk-watch.sh oracle ../rust-fs-core/scripts/tier.sh test:oracle oracle 1165 60800 -- scripts/test.sh --locked --profile test $(scripts/test-targets.sh oracle) -- --show-output'
+      - 'scripts/disk-watch.sh oracle ../rust-fs-core/scripts/tier.sh test:oracle oracle 1165 60800 -- scripts/test.sh --locked --profile test $(scripts/test-targets.sh oracle) --show-output'
 
   test:kernel:
     desc: 'The driver writes, THE KERNEL reads back: our images loop-mounted by Linux in the guest'
@@ -784,7 +784,7 @@ tasks:
     # 375500 bytes.
     cmds:
       - test-disks/build-fixtures.sh --check
-      - 'scripts/disk-watch.sh kernel ../rust-fs-core/scripts/tier.sh test:kernel kernel 5735 391000 -- scripts/test.sh --locked --profile test $(scripts/test-targets.sh kernel) -- --show-output'
+      - 'scripts/disk-watch.sh kernel ../rust-fs-core/scripts/tier.sh test:kernel kernel 5735 391000 -- scripts/test.sh --locked --profile test $(scripts/test-targets.sh kernel) --show-output'
 
   test:kernel-new:
     desc: 'The suites that need a 6.7 or later kernel (tests/kernel_new/), on the Debian 13 guest; Linux hosts only'

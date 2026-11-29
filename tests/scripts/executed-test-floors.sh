@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
 #
-# executed-test-floors.sh — the per-target floors name real targets, and CI
+# executed-test-floors.sh — the per-suite floors name real suites, and CI
 # holds the suite to them.
 #
-# rust-fs-core's floor (`../rust-fs-core/scripts/test-floor.sh --targets FILE TIER`)
-# refuses a suite that emptied from the inside: it pairs cargo's `Running
-# tests/<name>.rs` line with libtest's `test result: ok. N passed`, and a
-# target below its floor -- or missing from the log -- fails the run. How it
-# reads a log, coloured or not, is core's and is tested there. What is this
-# repository's is the file it reads, .github/test-floors.txt, and that file
-# can be wrong in ways core cannot see:
+# scripts/test-suite-floors.sh refuses a suite that emptied from the
+# inside. Each integration source must be registered in the combined
+# binary, or run as the standalone fuzz target, and have a positive floor.
 #
-#   * a line naming a target that does not exist checks nothing real;
+#   * a line naming a suite that does not exist checks nothing real;
 #   * a floor that is not a positive number is no floor;
-#   * an integration target with no line is a suite that can empty
+#   * a suite with no line can empty
 #     unnoticed;
 #   * a file nothing applies protects nothing.
 #
@@ -35,23 +31,37 @@ while read -r target floor rest; do
     named="$named $target"
     case "$floor" in ''|*[!0-9]*) bad_lines="$bad_lines $target(non-numeric '${floor:-none}')"; continue ;; esac
     [ "$floor" -ge 1 ] || bad_lines="$bad_lines $target(floor 0)"
-    [ "$target" = lib ] || [ -f "$REPO/tests/$target.rs" ] || bad_lines="$bad_lines $target(no tests/$target.rs)"
+    if [ "$target" != lib ] && { [ "$target" = main ] || [ ! -f "$REPO/tests/$target.rs" ]; }; then
+        bad_lines="$bad_lines $target(no suite)"
+    fi
 done < "$FLOORS"
-[ -n "$named" ] && ok "the floors file names targets" || fail "the floors file names no targets"
-[ -z "$bad_lines" ] && ok "every line names a real target with a floor of at least 1" \
+[ -n "$named" ] && ok "the floors file names suites" || fail "the floors file names no suites"
+[ -z "$bad_lines" ] && ok "every line names a real suite with a floor of at least 1" \
     || fail "lines that check nothing real:$bad_lines"
 
 unlisted=""
 for f in "$REPO"/tests/*.rs; do
     t="$(basename "$f" .rs)"
+    [ "$t" != main ] || continue
     case " $named " in *" $t "*) ;; *) unlisted="$unlisted $t" ;; esac
 done
-[ -z "$unlisted" ] && ok "every integration target has a floor" \
-    || fail "integration targets with no floor, which could empty unnoticed:$unlisted"
+[ -z "$unlisted" ] && ok "every integration suite has a floor" \
+    || fail "integration suites with no floor, which could empty unnoticed:$unlisted"
 
-grep -qE 'test-floor\.sh --targets \.github/test-floors\.txt [a-z]+' "$REPO/.github/workflows/ci.yml" \
-    && ok "ci.yml applies the floors file through rust-fs-core's floor" \
-    || fail "nothing in ci.yml runs ../rust-fs-core/scripts/test-floor.sh --targets .github/test-floors.txt"
+if diff -u \
+    <(for f in "$REPO"/tests/*.rs; do
+        case "${f##*/}" in main.rs|fuzz_decoders.rs) continue ;; esac
+        basename "$f" .rs
+    done | LC_ALL=C sort) \
+    <(sed -n 's/^    mod \([a-z0-9_]*\);$/\1/p' "$REPO/tests/main.rs" | LC_ALL=C sort); then
+    ok "every combined suite is registered in tests/main.rs"
+else
+    fail "tests/main.rs and the integration suite files differ"
+fi
+
+grep -qF 'scripts/test-suite-floors.sh tmp/logs/suite.log' "$REPO/.github/workflows/ci.yml" \
+    && ok "ci.yml checks each suite's execution floor" \
+    || fail "nothing in ci.yml checks the whole-suite log against the floors"
 
 [ "$fails" = 0 ] || exit 1
-echo "PASS  every integration target has a floor, and CI holds the suite to them"
+echo "PASS  every integration suite has a floor, and CI checks them"

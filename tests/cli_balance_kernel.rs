@@ -16,9 +16,7 @@
 //! writes into the balanced volume, which allocates beside the chunks
 //! this crate made, and `btrfs check` looks again.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, guest_kernel_read_ok, guest_kernel_report, guest_kernel_write_ok,
     oracle,

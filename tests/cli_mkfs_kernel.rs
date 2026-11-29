@@ -14,9 +14,7 @@
 //! Then this crate's own reader opens the volume the kernel wrote to and
 //! reads the kernel's file back, which closes the loop the other way.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_super, guest_kernel_read_ok, guest_kernel_write_ok, sha256_hex,
 };

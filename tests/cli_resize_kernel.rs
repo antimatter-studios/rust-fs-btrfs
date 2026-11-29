@@ -10,9 +10,7 @@
 //! it, reports the size it believes and, for a grown one, fills it past
 //! the old end, which it can only do by allocating in the new space.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_super, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
 };

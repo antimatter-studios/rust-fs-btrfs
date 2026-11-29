@@ -9,9 +9,7 @@
 //!
 //! No fixture, no VM: the unit tier.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs::Filesystem;
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};

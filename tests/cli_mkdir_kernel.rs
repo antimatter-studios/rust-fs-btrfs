@@ -20,9 +20,7 @@
 //! level, which the kernel makes and `fs.btrfs` refuses with exit 3.
 //! `tests/cli/test-write.sh` holds what `fs.btrfs` does with them.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, guest_kernel_read, guest_kernel_write, oracle,
 };

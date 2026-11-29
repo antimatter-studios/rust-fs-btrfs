@@ -13,9 +13,7 @@
 //! and the kernel mounts it, digests the file that stayed and lists the
 //! names it finds.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, guest_kernel_read_ok, guest_kernel_write_ok, oracle, sha256_hex,
 };

@@ -8,9 +8,7 @@
 //! identity and time is held to, and a data block damaged on disk, found by
 //! btrfs-progs, must fail its file alone.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{assert_btrfs_check_clean, dump_tree, guest_kernel_write_ok, oracle};
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt;

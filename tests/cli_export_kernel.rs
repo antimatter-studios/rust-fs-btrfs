@@ -1,6 +1,5 @@
 //! Shared export compared with files and digests made by the Linux kernel.
-mod cli_support;
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{assert_btrfs_check_clean, dump_tree, guest_kernel_write_ok, oracle};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
