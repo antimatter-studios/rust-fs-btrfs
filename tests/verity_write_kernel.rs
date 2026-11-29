@@ -22,7 +22,7 @@ fn unsealed_files_are_written_and_every_sealed_file_keeps_its_kernel_digest() {
     let dir = PathBuf::from(temp_path!("verity-write"));
     std::fs::create_dir_all(&dir).unwrap();
     let image = dir.join("fs.img");
-    std::fs::copy(fixture("features/btrfs-verity.img"), &image).unwrap();
+    fs_btrfs_test_support::copy_sparse(fixture("features/btrfs-verity.img"), &image).unwrap();
     let text = std::fs::read_to_string(fixture("features/btrfs-verity.manifest")).unwrap();
     let entries: Vec<Vec<&str>> = text
         .lines()

@@ -73,7 +73,7 @@ fn listed_names_sizes_and_raw_values_equal_the_guest_getfattr_dump() {
 #[test]
 fn byte_names_and_attributes_inside_subvolumes_and_snapshots_are_preserved() {
     let image = scratch_dir("xattr-byte-names").join("fs.img");
-    std::fs::copy(fixture("btrfs-xattr.img"), &image).unwrap();
+    fs_btrfs_test_support::copy_sparse(fixture("btrfs-xattr.img"), &image).unwrap();
     guest_kernel_write_ok(
         image.to_str().unwrap(),
         "kernel attributes with byte names and subvolume paths",

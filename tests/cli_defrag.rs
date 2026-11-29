@@ -55,7 +55,7 @@ fn volume(tag: &str) -> PathBuf {
 
 fn twin(img: &Path) -> PathBuf {
     let twin = img.with_file_name("twin.img");
-    std::fs::copy(img, &twin).unwrap();
+    fs_btrfs_test_support::copy_sparse(img, &twin).unwrap();
     twin
 }
 

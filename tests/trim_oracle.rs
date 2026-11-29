@@ -252,7 +252,7 @@ fn a_trim_hands_every_range_to_the_discard_and_needs_a_writable_mount() {
         std::process::id(),
         std::thread::current().id()
     )));
-    std::fs::copy(&image, &copy.0).expect("copy the fixture");
+    fs_btrfs_test_support::copy_sparse(&image, &copy.0).expect("copy the fixture");
     let dev = Arc::new(FileDevice::open_rw(&copy.0).expect("open read-write"));
     let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount read-write");
     let mut discarded = Vec::new();

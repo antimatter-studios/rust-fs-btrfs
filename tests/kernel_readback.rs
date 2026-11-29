@@ -151,7 +151,8 @@ fn a_transaction_this_driver_wrote_is_accepted_by_the_checker_and_the_kernel() {
     for (label, suffix) in [("default geometry", ""), ("sha256+dup", "-sha256-dup")] {
         let source = fixture(&format!("btrfs-cow-before{suffix}.img"));
         let written = PathBuf::from(temp_path!("written{}.img", suffix));
-        std::fs::copy(&source, &written).expect("copying the fixture to write on");
+        fs_btrfs_test_support::copy_sparse(&source, &written)
+            .expect("copying the fixture to write on");
 
         write_one_transaction(&written, label);
 

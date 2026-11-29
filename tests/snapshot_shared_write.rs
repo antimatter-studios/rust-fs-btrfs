@@ -47,7 +47,7 @@ fn a_write_under_a_snapshot_is_refused_though_the_extent_counts_one_reference() 
     // which is the tree the oracle tools see: the dumps below are taken
     // from this copy, not from the fixture the write must not touch.
     let image = PathBuf::from(temp_path!("snapshot-write.img"));
-    std::fs::copy(&source, &image).unwrap();
+    fs_btrfs_test_support::copy_sparse(&source, &image).unwrap();
 
     let ino = {
         let dev = Arc::new(FileDevice::open(&image).unwrap());
