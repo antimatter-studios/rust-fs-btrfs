@@ -11,6 +11,8 @@ printf '%s\n' "$profile" | rg -q '^lto = false$' &&
     ok 'the test profile disables LTO' || fail 'the test profile disables LTO'
 printf '%s\n' "$profile" | rg -q '^opt-level = 1$' &&
     ok 'the test profile uses dev-level optimisation' || fail 'the test profile uses dev-level optimisation'
+printf '%s\n' "$profile" | rg -q '^debug = false$' &&
+    ok 'the test profile builds no debug info' || fail 'the test profile builds no debug info'
 if printf '%s\n' "$profile" | rg -q '^codegen-units[[:space:]]*='; then
     fail "the test profile overrides Cargo's default codegen units"
 else
