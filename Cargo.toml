@@ -154,6 +154,15 @@ panic = "unwind"
 
 # Test binaries use dev-level optimisation without the release link-time
 # optimisation. The release profile above is reserved for shipped artifacts.
+#
+# No debug info. `chore test` builds 185 test programs in this profile, each
+# carrying the DWARF of the whole crate and its dependencies, and the x86_64
+# job's work volume passed the self-hosted runner's 10 GiB limit inside
+# `chore test` (run 46193721103, job 141143957709, evicted on
+# ryzen-linux-x64-runner-q4dj8). A panic still names its file and line: those
+# come from the panic's location, compiled into the program, not from debug
+# info. Overflow checks and debug assertions are separate settings, and stay.
 [profile.test]
 opt-level = 1
 lto = false
+debug = false
