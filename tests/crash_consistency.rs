@@ -733,7 +733,7 @@ fn ignoring_the_log_would_return_pre_fsync_bytes_and_the_kernel_replays_it() {
 
     // What the kernel's replay produces, on a copy.
     let copy = PathBuf::from(temp_path!("dirty-log-replayed.img"));
-    std::fs::copy(&image, &copy).expect("copying the fixture to replay on");
+    fs_btrfs_test_support::copy_sparse(&image, &copy).expect("copying the fixture to replay on");
     let out = guest_kernel_write_ok(
         &copy.to_string_lossy(),
         "log replay",

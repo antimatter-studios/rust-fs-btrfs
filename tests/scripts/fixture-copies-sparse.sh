@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 #
-# fixture-copies-sparse.sh -- a test copies a fixture with copy_sparse, unless
-# this list says its plain copy was measured and fits (#747).
+# fixture-copies-sparse.sh -- fixture copies must preserve holes (#848).
 #
 # std::fs::copy WRITES A SPARSE FIXTURE OUT IN FULL ON LINUX: an image holding
 # 36 MiB takes all of its 512 MiB in the copy. About one x86_64 job in fifty
@@ -10,11 +9,8 @@
 # next (merge queue run 41715770227, tests/pool_write_kernel.rs). A runner with
 # 86 GB passes either way, so only a rule read from the sources can hold this.
 #
-# THE LIST IS WHAT STAYED PLAIN, each with the most MB its target used at once
-# when every target was measured in the guest. Each one is under 600 MB and
-# gives its copy back. A new copy goes through copy_sparse, or joins the list
-# with its own measurement. A count here has to match the sources exactly, so a
-# copy moved to copy_sparse leaves the list in the same change.
+# Plain copies write holes out in full, even if their transient peak was once
+# measured to fit. All fixture copies must use copy_sparse.
 #
 #   bash tests/scripts/fixture-copies-sparse.sh
 set -uo pipefail
@@ -24,7 +20,7 @@ fails=0
 ok()   { echo "ok $*"; }
 fail() { echo "not ok $*" >&2; fails=$(( fails + 1 )); }
 
-# file under tests/, plain copies in it, MB measured.
+# Synthetic historical list used to exercise the list-checking tests below.
 MEASURED="
 block_group_tree_write_kernel.rs 1 441
 capi_defrag.rs 1 141
@@ -64,7 +60,7 @@ check() {
         [ -n "$file" ] || continue
         listed="$(echo "$MEASURED" | awk -v f="$file" '$1 == f { print $2 }')"
         if [ -z "$listed" ]; then
-            echo "tests/$file: $count plain fs::copy, use copy_sparse or measure it"
+            echo "tests/$file: $count plain fs::copy, use copy_sparse"
         elif [ "$listed" != "$count" ]; then
             echo "tests/$file: $count plain fs::copy, the list says $listed"
         fi
@@ -76,12 +72,23 @@ check() {
     done
 }
 
+synthetic_measured="$MEASURED"
+MEASURED=""
 differences="$(check "$REPO/tests")"
 if [ -z "$differences" ]; then
-    ok "every plain fs::copy under tests/ is on the measured list"
+    ok "no plain fs::copy under tests/"
 else
     fail "plain fs::copy calls the list does not account for:"
     echo "$differences" >&2
+fi
+MEASURED="$synthetic_measured"
+
+plain="$(plain_copies "$REPO/tests")"
+if [ -z "$plain" ]; then
+    ok "fixture copies keep holes"
+else
+    fail "plain fixture copies must use copy_sparse:"
+    echo "$plain" >&2
 fi
 
 # A gate that cannot fail is no gate: the same check over trees made to break it.
