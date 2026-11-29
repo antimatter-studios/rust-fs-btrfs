@@ -27,7 +27,7 @@ use fs_btrfs::fs::Filesystem;
 use fs_btrfs::superblock::Superblock;
 use fs_btrfs::tree_write::stamp_checksum;
 use fs_btrfs_test_support::{oracle, temp_path};
-use fs_core::FileDevice;
+use fs_core::{BlockDevice, FileDevice};
 use std::sync::Arc;
 
 const SUPERBLOCK: usize = 0x1_0000;
@@ -213,6 +213,32 @@ fn an_encrypted_file_extent_is_refused_by_name() {
 #[test]
 fn an_otherwise_encoded_file_extent_is_refused_by_name() {
     refused_by_name("other", Encode::Other(1), "other 1");
+}
+
+/// A data write over an encrypted extent is refused by the same name, and
+/// the image keeps every byte. Writing the other file on the same mount
+/// then succeeds, so the refusal is the encoded item's doing.
+#[test]
+fn a_data_write_to_an_encoded_extent_is_refused_by_name_and_writes_nothing() {
+    let (img, target_ino, other_ino) = image("write", Encode::Encryption(1));
+    let device = Arc::new(FileDevice::open_rw(&img).unwrap()) as Arc<dyn BlockDevice>;
+    let mut fs = Filesystem::mount_rw(device).expect("the volume mounts read-write");
+    let before = fs_btrfs_test_support::sha256_file(&img).unwrap();
+    match fs.write(target_ino, 0, &[0x5a; 4096]) {
+        Err(Error::UnsupportedFeature(m)) => assert!(
+            m.contains("extent is encoded") && m.contains("encryption 1"),
+            "blamed something else: {m}"
+        ),
+        other => panic!("expected the write to be refused, got {other:?}"),
+    }
+    assert_eq!(
+        fs_btrfs_test_support::sha256_file(&img).unwrap(),
+        before,
+        "a refused write changed the image"
+    );
+    fs.write(other_ino, 0, &[0x5a; 4096])
+        .expect("the unencoded file is still written");
+    let _ = std::fs::remove_dir_all(img.parent().unwrap());
 }
 
 /// Control: the untouched image reads both files, so the refusals above are
