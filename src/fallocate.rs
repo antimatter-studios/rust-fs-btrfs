@@ -113,6 +113,8 @@ struct RangeChange {
     rewrites: Vec<Rewrite>,
     /// The holes preallocated, each `(start, length)`.
     holes: Vec<(u64, u64)>,
+    /// A punch leaves existing explicit hole items in place.
+    preserve_hole_items: bool,
     /// The size the file is left with.
     size: u64,
 }
@@ -182,6 +184,7 @@ impl Filesystem {
                 cut,
                 rewrites,
                 holes,
+                preserve_hole_items: false,
                 size,
             },
         )
@@ -210,6 +213,7 @@ impl Filesystem {
                 cut: plan.cut,
                 rewrites: plan.rewrites,
                 holes: Vec::new(),
+                preserve_hole_items: true,
                 size: inode.size,
             },
         )
@@ -283,7 +287,7 @@ impl Filesystem {
         let generation = self.next_generation()?;
         // An empty range cuts nothing: it would split the item holding it.
         let cut = if change.cut.0 < change.cut.1 {
-            cut_range(ino, items, change.cut.0, change.cut.1)?
+            cut_changed_range(ino, items, change.cut, change.preserve_hole_items)?
         } else {
             Cut::default()
         };
@@ -673,6 +677,21 @@ fn reference_changes(
     changes
 }
 
+/// Cut allocated items for a punch, retaining any explicit hole items.
+fn cut_changed_range(
+    ino: u64,
+    items: &[(DiskKey, Vec<u8>)],
+    range: (u64, u64),
+    preserve_hole_items: bool,
+) -> Result<Cut> {
+    let cut_items: Vec<_> = items
+        .iter()
+        .filter(|(_, data)| !preserve_hole_items || le64(data, fe::DISK_BYTENR) != 0)
+        .cloned()
+        .collect();
+    cut_range(ino, &cut_items, range.0, range.1)
+}
+
 /// What a punch of `[offset, end)` does, as `btrfs_punch_hole` decides it, or
 /// `None` when the range holds no extent, and nothing changes.
 ///
@@ -824,6 +843,20 @@ mod tests {
         assert_eq!(plan_punch(&items, 10 * S, S, 2 * S, 8 * S), None);
         assert_eq!(plan_punch(&items, 10 * S, S, 3 * S + 7, 5), None);
         assert_eq!(plan_punch(&[], 0, S, 0, S), None);
+    }
+
+    #[test]
+    fn a_punch_preserves_an_explicit_hole_while_cutting_data() {
+        let items = vec![
+            data(0, S),
+            item(S, EXTENT_REGULAR, 0, 2 * S),
+            data(3 * S, S),
+        ];
+        let punch = cut_changed_range(257, &items, (0, 4 * S), true).unwrap();
+        assert_eq!(punch.covered, vec![items[0].clone(), items[2].clone()]);
+        assert!(punch.edits.is_empty());
+        let normal = cut_changed_range(257, &items, (0, 4 * S), false).unwrap();
+        assert_eq!(normal.covered, items);
     }
 
     #[test]
