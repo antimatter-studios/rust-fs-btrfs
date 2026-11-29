@@ -91,7 +91,7 @@ impl Scratch {
     /// A byte-for-byte copy of the image beside it.
     fn twin(&self) -> PathBuf {
         let twin = self.0.join("twin.img");
-        std::fs::copy(self.image(), &twin).unwrap();
+        fs_btrfs_test_support::copy_sparse(self.image(), &twin).unwrap();
         twin
     }
 }
