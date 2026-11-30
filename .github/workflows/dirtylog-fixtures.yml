@@ -17,13 +17,9 @@ permissions:
 
 env:
   CHORE_VERSION: "0.11.0"
-  # The shared guest's size, not the harness's `low` resource profile (2G,
-  # 2 CPUs on GitHub Actions). The kernel-made volumes these tests build
-  # depend on it: with 2G, tests/full_backref_move.rs's balanced volume kept
-  # its free-space records across two leaves and every candidate leaf was
-  # passed over (merge-queue run 44873389372), where 4G and 4 CPUs, the size
-  # this suite was validated on before harness v0.7.0, pass.
-  FLTH_SHARED_MEMORY: 4G
+  # The Ryzen job has 4096 MiB. The harness reserves 2048 MiB for the
+  # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
+  FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
 
 jobs:

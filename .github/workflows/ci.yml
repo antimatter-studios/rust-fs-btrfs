@@ -113,16 +113,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CHORE_VERSION: "0.11.0"
-  # The shared guest's size, not the harness's `low` resource profile (2G,
-  # 2 CPUs on GitHub Actions). The kernel-made volumes these tests build
-  # depend on it: with 2G, tests/full_backref_move.rs's balanced volume kept
-  # its free-space records across two leaves and every candidate leaf was
-  # passed over (merge-queue run 44873389372), where 4G and 4 CPUs, the size
-  # this suite was validated on before harness v0.7.0, pass.
-  # Run 46363125140 found 4288 and 4694 MiB available on Ryzen runners.
-  # The x86_64 suite and guest suite use ubuntu-24.04 when the gate picks
-  # Ryzen so the harness can reserve 6528 MiB for QEMU and the host.
-  FLTH_SHARED_MEMORY: 4G
+  # The Ryzen job has 4096 MiB. The harness reserves 2048 MiB for the
+  # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
+  FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
   # ci-ok-gate only picks ci-ok's runner and carries `if: always()` like ci-ok;
   # it is not a job whose result the aggregate judges.
@@ -444,7 +437,7 @@ jobs:
   test:
     name: test (x86_64, oracles and kernel in the VM)
     needs: [fixtures, test-gate]
-    runs-on: ${{ needs.test-gate.outputs.runner == 'ryzen-linux-x64' && 'ubuntu-24.04' || needs.test-gate.outputs.runner }}
+    runs-on: ${{ needs.test-gate.outputs.runner }}
     timeout-minutes: 180
     defaults:
       run:
@@ -779,7 +772,7 @@ jobs:
   suite-in-vm:
     name: suite in the guest (the macOS path)
     needs: [fixtures, suite-in-vm-gate]
-    runs-on: ${{ needs.suite-in-vm-gate.outputs.runner == 'ryzen-linux-x64' && 'ubuntu-24.04' || needs.suite-in-vm-gate.outputs.runner }}
+    runs-on: ${{ needs.suite-in-vm-gate.outputs.runner }}
     timeout-minutes: 180
     defaults:
       run:
