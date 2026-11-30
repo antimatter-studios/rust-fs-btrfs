@@ -64,5 +64,27 @@ command -v cargo >/dev/null ||
 
 echo "== in-guest suite: $(uname -srm), $(cargo --version)"
 started=$(date +%s)
+
+# Report the guest's lowest sampled headroom across compilation and tests.
+# MemAvailable discounts reclaimable cache and includes all concurrent work.
+(
+    lowest=
+    trap 'printf "== in-guest suite: minimum sampled MemAvailable %s KiB\n" "${lowest:-unknown}"' EXIT
+    trap 'exit 0' TERM
+    while true; do
+        while read -r field value _; do
+            if [[ "$field" == MemAvailable: ]]; then
+                if [[ -z "$lowest" || "$value" -lt "$lowest" ]]; then
+                    lowest="$value"
+                fi
+                break
+            fi
+        done </proc/meminfo
+        sleep 1
+    done
+) &
+sampler=$!
+trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" || true' EXIT
+
 bash scripts/guest-scratch.sh /repo scripts/test.sh --locked --profile test "$@"
 echo "== in-guest suite: $(( $(date +%s) - started ))s"
