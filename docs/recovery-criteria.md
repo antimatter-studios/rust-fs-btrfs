@@ -22,15 +22,14 @@ does not claim a local pass.
 | CORE-07 salvage adapter | `layers::BtrfsAdapter` implements `SalvageAdapter`; `tests/layers_conformance.rs` and `tests/layers_salvage_conformance.rs` (`the_salvage_adapter_conforms`). Named gaps: `DeletedCandidates`, `DeletedExtents`, `ClusterSteps`, `GeometryHypotheses`. | Merged. The named gaps are open work, not claimed here. |
 | CORE-08 kernel match | `tests/layers_kernel_oracle.rs`: `the_file_layer_lists_what_the_kernel_lists`, `the_salvage_verbs_rebuild_what_the_kernel_lists`, on six fixtures including subvolumes and snapshots. | Merged. |
 | CORE-09 oracle targets | Floors in `.github/test-floors.txt` (`layers_conformance` 2, `layers_salvage_conformance` 1, `layers_kernel_oracle` 2, plus the salvage oracles). No expected-failure or ignored entries remain in `tests/` or `src/`. | Merged. Full-depth pass is CI-only. |
-| CORE-10 openers | `Filesystem::mount`, `mount_with_cache`, `mount_ignoring_log` deprecated from 0.12.0 as thin wrappers (#806). `layers_conformance::salvage_browses_committed_trees_and_reports_unreplayed_log` checks the validating refusal, committed bytes through `FileAPI`, and the health notice. | The dirty-log test requires the generated fixture and a full-depth run; other mount-failure refusals still need evidence. |
+| CORE-10 openers | `Filesystem::mount`, `mount_with_cache`, `mount_ignoring_log` deprecated from 0.12.0 as thin wrappers (#806). `layers_conformance::salvage_browses_committed_trees_and_reports_unreplayed_log` checks the validating refusal, committed bytes through `FileAPI`, and the health notice. | `layers_conformance::dirty_log_salvage_reports_a_separate_mount_refusal` checks that the metadata-only refusal remains visible when a dirty log is also present. Both tests require the generated fixture and a full-depth run. |
 
 ## Still open
 
 - Downstream git-revision build (CORE-01), full-depth oracle run (CORE-09),
   and the baseline tiers rerun (issue completion gate): CI-only.
 - The four named salvage gaps listed under CORE-07.
-- CORE-10: run the dirty-log test against the generated fixture and prove a
-  separate mount failure is not hidden by salvage open.
+- CORE-10: run both dirty-log tests against the generated fixture.
 - Account for every source test and preserved source requirement against its
   merged successor, including its red and green runs and measured budgets.
 - Verify CORE-01 through CORE-08 and CORE-10 against the individual issue
