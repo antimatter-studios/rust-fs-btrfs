@@ -119,6 +119,9 @@ env:
   # its free-space records across two leaves and every candidate leaf was
   # passed over (merge-queue run 44873389372), where 4G and 4 CPUs, the size
   # this suite was validated on before harness v0.7.0, pass.
+  # Run 46363125140 found 4288 and 4694 MiB available on Ryzen runners.
+  # The x86_64 suite and guest suite use ubuntu-24.04 when the gate picks
+  # Ryzen so the harness can reserve 6528 MiB for QEMU and the host.
   FLTH_SHARED_MEMORY: 4G
   FLTH_SHARED_CPUS: "4"
   # ci-ok-gate only picks ci-ok's runner and carries `if: always()` like ci-ok;
@@ -306,7 +309,7 @@ jobs:
       - name: Upstream virtiofsd 1.14.0
         # As in the `test` job (#794). The tag must match LINUX_HARNESS_REF in
         # chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.10.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
@@ -365,7 +368,7 @@ jobs:
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
         # The tag must match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.10.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
@@ -405,7 +408,7 @@ jobs:
   test:
     name: test (x86_64, oracles and kernel in the VM)
     needs: [fixtures, test-gate]
-    runs-on: ${{ needs.test-gate.outputs.runner }}
+    runs-on: ${{ needs.test-gate.outputs.runner == 'ryzen-linux-x64' && 'ubuntu-24.04' || needs.test-gate.outputs.runner }}
     timeout-minutes: 180
     defaults:
       run:
@@ -439,7 +442,7 @@ jobs:
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
         # The tag must match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.10.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
@@ -645,7 +648,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Upstream virtiofsd 1.14.0
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.10.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
       - name: KVM, QEMU and Vagrant
         id: vm-host
         env:
@@ -686,7 +689,7 @@ jobs:
   suite-in-vm:
     name: suite in the guest (the macOS path)
     needs: [fixtures, suite-in-vm-gate]
-    runs-on: ${{ needs.suite-in-vm-gate.outputs.runner }}
+    runs-on: ${{ needs.suite-in-vm-gate.outputs.runner == 'ryzen-linux-x64' && 'ubuntu-24.04' || needs.suite-in-vm-gate.outputs.runner }}
     timeout-minutes: 180
     defaults:
       run:
@@ -704,7 +707,7 @@ jobs:
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
         # The tag must match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.10.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
