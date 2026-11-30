@@ -152,24 +152,7 @@ else
     fail 'tests contain direct whole-file reads'
 fi
 
-# Reviewed exceptions, each with the change that removes it. A new one
-# needs its purpose reviewed here.
-allowed_memory=(
-    # The salvage conformance set takes whole images until rust-fs-core
-    # 0.5.2's SourceDriver lets it read them from the image file.
-    tests/layers_salvage_conformance.rs
-)
-allowed() {
-    local entry
-    for entry in "${allowed_memory[@]}"; do
-        case "$1" in "$entry":*) return 0 ;; esac
-    done
-    return 1
-}
-
-devices="$(printf '%s\n' "$code" | memory_devices | while read -r at; do
-    allowed "$at" || echo "$at"
-done)"
+devices="$(printf '%s\n' "$code" | memory_devices)"
 if [ -z "$devices" ]; then
     ok 'test volumes are image files on disk, not devices in memory'
 else
@@ -180,9 +163,7 @@ fi
 # The support crate defines read_bounded_file, and read_small_file calls it
 # with its 1 MiB cap.
 volumes="$(printf '%s\n' "$code" | rg "$whole_image_pattern" |
-    rg -v '^tests/support/src/lib\.rs:' | while IFS= read -r at; do
-    allowed "$at" || echo "$at"
-done)"
+    rg -v '^tests/support/src/lib\.rs:' || true)"
 if [ -z "$volumes" ]; then
     ok 'no test holds a whole image as a Vec'
 else
