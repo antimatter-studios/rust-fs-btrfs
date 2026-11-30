@@ -2178,14 +2178,14 @@ mod tests {
 
         #[test]
         fn a_sprouted_pool_allocates_new_chunk_stripes_only_on_the_sprout() {
-            use fs_btrfs_test_support::{fixture, guest_kernel_pool_check, sha256_hex, temp_path};
+            use fs_btrfs_test_support::{fixture, guest_kernel_pool_check, sha256_file, temp_path};
             use fs_core::{BlockDevice, FileDevice};
             use std::sync::Arc;
             let seed = std::path::PathBuf::from(temp_path!("chunk-seed.img"));
             let sprout = std::path::PathBuf::from(temp_path!("chunk-sprout.img"));
             std::fs::copy(fixture("seed/btrfs-seed.img"), &seed).unwrap();
             std::fs::copy(fixture("seed/btrfs-sprout.img"), &sprout).unwrap();
-            let before = sha256_hex(&std::fs::read(&seed).unwrap());
+            let before = sha256_file(&seed).unwrap();
             let members: Vec<Arc<dyn BlockDevice>> = [&seed, &sprout]
                 .iter()
                 .map(|p| Arc::new(FileDevice::open_rw(p).unwrap()) as Arc<dyn BlockDevice>)
@@ -2208,7 +2208,7 @@ mod tests {
                 assert!(extents.iter().all(|e| e.devid == sprout_id));
             }
             drop(fs);
-            assert_eq!(sha256_hex(&std::fs::read(&seed).unwrap()), before);
+            assert_eq!(sha256_file(&seed).unwrap(), before);
             let out = guest_kernel_pool_check(&[sprout.to_str().unwrap(), seed.to_str().unwrap()]);
             assert!(
                 out.status.success(),
