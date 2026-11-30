@@ -19,6 +19,7 @@ pub use kernel::{
 };
 pub use oracle::{guest_base64, guest_quote, oracle, Oracle, Run};
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
@@ -663,6 +664,66 @@ pub fn tree_item_count(dump: &str, key: &str) -> usize {
     dump.lines()
         .filter(|line| tree_item_header(line, key))
         .count()
+}
+
+/// The root block address in tree `tree`'s root item, from a root tree dump:
+/// `item N key (FS_TREE ROOT_ITEM 0) ...` then `... bytenr B ...`.
+pub fn root_item_bytenr(dump: &str, tree: &str) -> Option<u64> {
+    tree_item(dump, &format!("({tree} ROOT_ITEM 0)"))?
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .skip_while(|word| *word != "bytenr")
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The first tree block an extent tree dump records with more than one
+/// reference.
+pub fn shared_metadata_block(dump: &str) -> Option<u64> {
+    let lines: Vec<&str> = dump.lines().collect();
+    lines.windows(2).find_map(|pair| {
+        if !tree_item_header(pair[0], "key (") {
+            return None;
+        }
+        let mut words = pair[0].split("key (").nth(1)?.split_whitespace();
+        let address = words.next()?.parse::<u64>().ok()?;
+        if words.next()? != "METADATA_ITEM" {
+            return None;
+        }
+        let refs = pair[1]
+            .split_whitespace()
+            .skip_while(|word| *word != "refs")
+            .nth(1)?
+            .parse::<u64>()
+            .ok()?;
+        (refs > 1).then_some(address)
+    })
+}
+
+/// `chunk logical address -> devids` from the device extents of a device tree
+/// dump.
+pub fn dev_extent_owners(dump: &str) -> BTreeMap<u64, BTreeSet<u64>> {
+    let mut out: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    let mut devid = None;
+    for line in dump.lines() {
+        // Any other line naming a key ends the item before it.
+        if line.contains("key (") {
+            devid = line
+                .split_once("key (")
+                .filter(|_| tree_item_header(line, " DEV_EXTENT "))
+                .and_then(|(_, key)| key.split_whitespace().next()?.parse::<u64>().ok());
+        }
+        let chunk = line
+            .split_whitespace()
+            .skip_while(|word| *word != "chunk_offset")
+            .nth(1)
+            .and_then(|word| word.parse::<u64>().ok());
+        if let (Some(devid), Some(chunk)) = (devid, chunk) {
+            out.entry(chunk).or_default().insert(devid);
+        }
+    }
+    out
 }
 
 /// SHA-256 of some bytes, as the hex `sha256sum` prints in the guest.
