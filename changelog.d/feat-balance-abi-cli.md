@@ -11,5 +11,5 @@
   command-line tools gain `fs.btrfs balance -d[FILTERS] -m[FILTERS]`, with
   `convert=`, `profiles=`, `usage=` and `soft` as `btrfs balance start`
   takes them; the kernel's other filters answer `not implemented`. `-m`
-  moves metadata groups only, since relocating a system group is not
-  implemented (#704).
+  moves metadata groups only: a balance does not move system groups
+  (#704).

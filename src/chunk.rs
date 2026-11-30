@@ -765,6 +765,55 @@ pub struct ChunkMap {
     chunks: Vec<Chunk>,
 }
 
+/// `array`, a superblock's `sys_chunk_array`, without the entry of the
+/// chunk at logical address `remove`, and with `add`, a chunk's logical
+/// address and its `CHUNK_ITEM`, appended: the array a system chunk's
+/// allocation or removal writes into every superblock (#816).
+///
+/// # Errors
+///
+/// [`Error::BadChunkItem`] for an entry that does not parse, and
+/// [`Error::UnsupportedFeature`] when the result is longer than the
+/// superblock's array.
+pub(crate) fn edit_sys_chunk_array(
+    array: &[u8],
+    sectorsize: u32,
+    remove: Option<u64>,
+    add: Option<(u64, &[u8])>,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(array.len());
+    let mut pos = 0usize;
+    while pos < array.len() {
+        let key = DiskKey::parse(&array[pos..])?;
+        let body = pos + DISK_KEY_SIZE;
+        let chunk = chunk_from_item(&key, &array[body..], sectorsize)?.ok_or_else(|| {
+            Error::BadChunkItem(format!(
+                "sys_chunk_array entry at byte {pos} is not a chunk item"
+            ))
+        })?;
+        let end = body + chunk.encoded_len();
+        if remove != Some(key.offset) {
+            out.extend_from_slice(&array[pos..end]);
+        }
+        pos = end;
+    }
+    if let Some((logical, item)) = add {
+        out.extend_from_slice(&objectid::FIRST_CHUNK_TREE.to_le_bytes());
+        out.push(key_type::CHUNK_ITEM);
+        out.extend_from_slice(&logical.to_le_bytes());
+        out.extend_from_slice(item);
+    }
+    let room = crate::superblock::SYS_CHUNK_ARRAY_SIZE;
+    if out.len() > room {
+        return Err(Error::UnsupportedFeature(format!(
+            "the superblock's chunk array holds {room} bytes, and the system chunks would \
+             take {}",
+            out.len()
+        )));
+    }
+    Ok(out)
+}
+
 /// The chunk an item of the chunk tree or the `sys_chunk_array` describes,
 /// or `None` for an item that is not a chunk.
 ///
@@ -1615,6 +1664,41 @@ mod tests {
                 "array truncated to {cut} bytes should have been refused"
             );
         }
+    }
+
+    #[test]
+    fn a_system_array_edit_drops_one_chunk_and_appends_another() {
+        let chunk = chunk_bytes(K64, K64, block_group::SYSTEM, 0, &[(DEV_A, 0)]);
+        let moved = chunk_bytes(K64, K64, block_group::SYSTEM, 0, &[(DEV_A, 4 * K64)]);
+        let mut array = sys_entry(K64, &chunk);
+        array.extend(sys_entry(2 * K64, &chunk));
+
+        let added = edit_sys_chunk_array(&array, 4096, None, Some((3 * K64, &moved))).unwrap();
+        let mut expected = array.clone();
+        expected.extend(sys_entry(3 * K64, &moved));
+        assert_eq!(added, expected);
+
+        let removed = edit_sys_chunk_array(&added, 4096, Some(K64), None).unwrap();
+        let mut expected = sys_entry(2 * K64, &chunk);
+        expected.extend(sys_entry(3 * K64, &moved));
+        assert_eq!(removed, expected);
+    }
+
+    #[test]
+    fn a_system_array_edit_past_the_superblocks_room_is_refused() {
+        let chunk = chunk_bytes(K64, K64, block_group::SYSTEM, 0, &[(DEV_A, 0)]);
+        let mut array = Vec::new();
+        let mut logical = 0;
+        while array.len() + sys_entry(logical, &chunk).len()
+            <= crate::superblock::SYS_CHUNK_ARRAY_SIZE
+        {
+            logical += K64;
+            array.extend(sys_entry(logical, &chunk));
+        }
+        assert!(matches!(
+            edit_sys_chunk_array(&array, 4096, None, Some((logical + K64, &chunk))),
+            Err(Error::UnsupportedFeature(_))
+        ));
     }
 
     #[test]
