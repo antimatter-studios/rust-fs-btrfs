@@ -656,6 +656,10 @@ fn sweep_one_write(name: &str, script: &str, file: &str, offset: u64, len: usize
     expected.resize(expected.len().max(end), 0);
     expected[offset as usize..end].fill(0x5a);
     let new = sha256_hex(&expected);
+    assert!(
+        dev.ops.lock().unwrap().is_empty(),
+        "[{name}] mount wrote before the tested call"
+    );
     assert_eq!(
         fs.write(ino, offset, &vec![0x5a; len])
             .unwrap_or_else(|error| panic!("[{name}] writing: {error}")),
@@ -663,6 +667,10 @@ fn sweep_one_write(name: &str, script: &str, file: &str, offset: u64, len: usize
     );
     drop(fs);
     let ops = dev.ops.lock().unwrap().clone();
+    // Each committed transaction publishes one primary superblock. This
+    // checks the one-transaction requirement as well as the cut verdicts.
+    let primary_writes = ops.iter().filter(|op| matches!(op, Op::Write(at, bytes) if *at == SUPER_COPIES[0] && bytes.len() == SUPER_LEN)).count();
+    assert_eq!(primary_writes, 1, "[{name}] expected one transaction");
 
     // Cut 0 is the untouched image; cut n holds the first n writes.
     let dir = PathBuf::from(temp_path!("{name}-patches"));
