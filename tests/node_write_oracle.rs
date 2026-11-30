@@ -240,8 +240,12 @@ fn every_node_re_encodes_identically() {
     );
 }
 
-/// Every block of this filesystem on the image, indexed by the LOGICAL
-/// address it records, keeping the newest copy of each.
+/// Where every block of this filesystem is on the image, indexed by the
+/// LOGICAL address it records, keeping the newest copy of each.
+///
+/// The index holds where each block is and its generation, not the block:
+/// a block is read from the image when it is needed, so the test never
+/// holds a whole image's metadata at once.
 ///
 /// Indexed by the block's own `bytenr` field, so a child is found
 /// without resolving logical addresses through the chunk tree — which is
@@ -253,13 +257,14 @@ fn every_node_re_encodes_identically() {
 /// freed in one transaction and handed out again in a later one leaves
 /// the older block on disk as well; the live one is the later
 /// generation, and the stale one is not part of any tree.
-fn blocks_by_bytenr(image: &Image, sb: &Superblock) -> HashMap<u64, Vec<u8>> {
+fn blocks_by_bytenr(image: &Image, sb: &Superblock) -> HashMap<u64, Located> {
     let nodesize = sb.nodesize as usize;
-    let mut index: HashMap<u64, Vec<u8>> = HashMap::new();
+    let mut index: HashMap<u64, Located> = HashMap::new();
     let mut buf = vec![0u8; nodesize];
     let mut at = 0u64;
     while image.try_read_at(at, &mut buf) {
         let block = &buf[..];
+        let offset = at;
         at += nodesize as u64;
         if block[o::FSID..o::FSID + 16] != sb.fsid[..] {
             continue;
@@ -274,13 +279,32 @@ fn blocks_by_bytenr(image: &Image, sb: &Superblock) -> HashMap<u64, Vec<u8>> {
         let bytenr = le64(block, o::BYTENR);
         let generation = le64(block, o::GENERATION);
         match index.get(&bytenr) {
-            Some(seen) if le64(seen, o::GENERATION) >= generation => {}
+            Some(seen) if seen.generation >= generation => {}
             _ => {
-                index.insert(bytenr, block.to_vec());
+                index.insert(bytenr, Located { offset, generation });
             }
         }
     }
     index
+}
+
+/// Where a block is on the image, and the generation it records.
+#[derive(Clone, Copy)]
+struct Located {
+    offset: u64,
+    generation: u64,
+}
+
+/// The block `bytenr` names, read from the image, or `None` when the
+/// image holds no block that records it.
+fn block_at(
+    image: &Image,
+    index: &HashMap<u64, Located>,
+    sb: &Superblock,
+    bytenr: u64,
+) -> Option<Vec<u8>> {
+    let located = index.get(&bytenr)?;
+    Some(image.read_at(located.offset, sb.nodesize as usize))
 }
 
 /// The nodes the superblock can still REACH, walked from its roots.
@@ -312,7 +336,7 @@ fn blocks_by_bytenr(image: &Image, sb: &Superblock) -> HashMap<u64, Vec<u8>> {
 /// The walk starts at the superblock's own roots and follows the root
 /// tree's `ROOT_ITEM`s to every other tree, so it needs no chunk-tree
 /// resolution and stays as independent of the crate as the scan is.
-fn live_nodes(index: &HashMap<u64, Vec<u8>>, sb: &Superblock) -> Vec<Vec<u8>> {
+fn live_nodes(image: &Image, index: &HashMap<u64, Located>, sb: &Superblock) -> Vec<Vec<u8>> {
     let mut queue: VecDeque<u64> = [sb.root, sb.chunk_root, sb.log_root]
         .into_iter()
         .filter(|&b| b != 0)
@@ -321,25 +345,25 @@ fn live_nodes(index: &HashMap<u64, Vec<u8>>, sb: &Superblock) -> Vec<Vec<u8>> {
     let mut nodes = Vec::new();
 
     while let Some(bytenr) = queue.pop_front() {
-        let Some(block) = index.get(&bytenr) else {
+        let Some(block) = block_at(image, index, sb, bytenr) else {
             // A root recorded in a tree whose block is not on this image
             // — a log tree the mount replayed away, say. Not reachable,
             // so not this test's business.
             continue;
         };
-        let nritems = le32(block, o::NRITEMS) as usize;
+        let nritems = le32(&block, o::NRITEMS) as usize;
         if block[o::LEVEL] > 0 {
-            for ptr in ptrs_of(block) {
+            for ptr in ptrs_of(&block) {
                 if seen.insert(ptr.blockptr) {
                     queue.push_back(ptr.blockptr);
                 }
             }
-            nodes.push(block.clone());
+            nodes.push(block);
             continue;
         }
         // A root-tree leaf names the root of every other tree. Read by
         // hand, like everything else here.
-        if le64(block, o::OWNER) != ROOT_TREE {
+        if le64(&block, o::OWNER) != ROOT_TREE {
             continue;
         }
         for i in 0..nritems {
@@ -347,12 +371,12 @@ fn live_nodes(index: &HashMap<u64, Vec<u8>>, sb: &Superblock) -> Vec<Vec<u8>> {
             if item + ITEM_SIZE > block.len() || block[item + 8] != ROOT_ITEM_KEY {
                 continue;
             }
-            let at = HEADER_SIZE + le32(block, item + 17) as usize;
-            let size = le32(block, item + 21) as usize;
+            let at = HEADER_SIZE + le32(&block, item + 17) as usize;
+            let size = le32(&block, item + 21) as usize;
             if at + size > block.len() || size < ROOT_ITEM_BYTENR + 8 {
                 continue;
             }
-            let root = le64(block, at + ROOT_ITEM_BYTENR);
+            let root = le64(&block, at + ROOT_ITEM_BYTENR);
             if root != 0 && seen.insert(root) {
                 queue.push_back(root);
             }
@@ -374,13 +398,14 @@ fn each_pointer_key_is_the_first_key_of_the_child_it_names() {
     let images = images();
     for img in &images {
         let sb = superblock(img);
-        let index = blocks_by_bytenr(&Image::open(img), &sb);
-        let nodes = live_nodes(&index, &sb);
+        let image = Image::open(img);
+        let index = blocks_by_bytenr(&image, &sb);
+        let nodes = live_nodes(&image, &index, &sb);
         walked += nodes.len();
 
         for node in &nodes {
             for ptr in ptrs_of(node) {
-                let child = index.get(&ptr.blockptr).unwrap_or_else(|| {
+                let child = block_at(&image, &index, &sb, ptr.blockptr).unwrap_or_else(|| {
                     panic!(
                         "{}: a live node names a child at {} that is not on this image, \
                          so the tree the superblock reaches is incomplete",
@@ -392,9 +417,9 @@ fn each_pointer_key_is_the_first_key_of_the_child_it_names() {
                 // both start their array at the same offset and both
                 // open it with a 17-byte key.
                 let first = DiskKey {
-                    objectid: le64(child, HEADER_SIZE),
+                    objectid: le64(&child, HEADER_SIZE),
                     key_type: child[HEADER_SIZE + 8],
-                    offset: le64(child, HEADER_SIZE + 9),
+                    offset: le64(&child, HEADER_SIZE + 9),
                 };
                 assert_eq!(
                     (ptr.key.objectid, ptr.key.key_type, ptr.key.offset),
