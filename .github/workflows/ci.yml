@@ -415,11 +415,19 @@ jobs:
       # as zeroes. `tar --sparse` skips the holes on the way in, and the
       # consumers below restore them on the way out.
       - name: Pack the fixtures, holes and all
-        run: tar --sparse -czf fixtures.tar.gz -C test-disks .
+        run: |
+          tar --sparse -czf fixtures.tar.gz -C test-disks .
+          (
+            cd test-disks
+            find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
+          ) > fixtures.sha256
+          test -s fixtures.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: fixtures
-          path: fixtures.tar.gz
+          path: |
+            fixtures.tar.gz
+            fixtures.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -484,8 +492,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
-      - name: Unpack the fixtures
-        run: tar --sparse -xzf fixtures.tar.gz -C test-disks
+      - name: Unpack and verify the fixtures
+        run: |
+          tar --sparse -xzf fixtures.tar.gz -C test-disks
+          cd test-disks
+          test -s ../fixtures.sha256
+          sha256sum --check --strict --quiet ../fixtures.sha256
       # THE EVIDENCE, NOT THE CLAIM. The runner has btrfs-progs, so
       # instead every one of its programs is replaced with a stub that
       # fails loudly. Nothing this job runs may use them: the tools
@@ -626,8 +638,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
-      - name: Unpack the fixtures
-        run: tar --sparse -xzf fixtures.tar.gz -C test-disks
+      - name: Unpack and verify the fixtures
+        run: |
+          tar --sparse -xzf fixtures.tar.gz -C test-disks
+          cd test-disks
+          test -s ../fixtures.sha256
+          sha256sum --check --strict --quiet ../fixtures.sha256
       - name: chore lint
         run: chore lint
       - name: chore test:unit
@@ -800,8 +816,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
-      - name: Unpack the fixtures
-        run: tar --sparse -xzf fixtures.tar.gz -C test-disks
+      - name: Unpack and verify the fixtures
+        run: |
+          tar --sparse -xzf fixtures.tar.gz -C test-disks
+          cd test-disks
+          test -s ../fixtures.sha256
+          sha256sum --check --strict --quiet ../fixtures.sha256
       # No Rust on the runner: the toolchain that matters is the one the
       # guest installs from rust-toolchain.toml. That is the point of the
       # job — on a Mac there is no usable host toolchain for these tests
@@ -882,8 +902,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
-      - name: Unpack the fixtures
-        run: tar --sparse -xzf fixtures.tar.gz -C test-disks
+      - name: Unpack and verify the fixtures
+        run: |
+          tar --sparse -xzf fixtures.tar.gz -C test-disks
+          cd test-disks
+          test -s ../fixtures.sha256
+          sha256sum --check --strict --quiet ../fixtures.sha256
       - name: chore cli:install
         run: chore cli:install
       # FIRST on PATH, so what the tier tests is what this checkout built.
