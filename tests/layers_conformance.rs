@@ -122,17 +122,20 @@ fn damaged_copies_conform() {
 /// Salvage opens the committed namespace while retaining the dirty-log notice.
 #[test]
 fn salvage_browses_committed_trees_and_reports_unreplayed_log() {
-    use fs_core::layers::VolumeAPI;
+    use fs_btrfs::layers::LayerError;
+    use fs_core::layers::{FileAPI, VolumeAPI};
 
     let image = fixture("dirtylog/btrfs-dirty-log.img");
-    assert!(BtrfsVolume::open(FileDevice::open(&image).unwrap()).is_err());
+    assert!(matches!(
+        BtrfsVolume::open(FileDevice::open(&image).unwrap()),
+        Err(LayerError::Btrfs(fs_btrfs::error::Error::DirtyLog))
+    ));
     let volume = BtrfsVolume::open_for_salvage(FileDevice::open(&image).unwrap()).unwrap();
-    let fs = volume.filesystem().expect("committed namespace available");
-    assert_eq!(
-        fs.read_path("/durable.txt").unwrap(),
-        b"committed by a sync\n"
-    );
-    assert!(fs.read_path("/fsynced.txt").is_err());
+    let file = volume.lookup("/durable.txt").expect("committed file");
+    let mut bytes = Vec::new();
+    volume.copy_to(&file, &mut bytes).unwrap();
+    assert_eq!(bytes, b"committed by a sync\n");
+    assert!(volume.lookup("/fsynced.txt").is_err());
     assert!(volume.support().unwrap().files);
     assert!(volume
         .health()
