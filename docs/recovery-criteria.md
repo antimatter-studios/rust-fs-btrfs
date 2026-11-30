@@ -13,7 +13,7 @@ does not claim a local pass.
 
 | Criterion | Evidence on `main` | Status |
 |---|---|---|
-| CORE-01 pin | `Cargo.toml` pins `rust-fs-core = "=0.5.1"` from the registry, with no path override; `Cargo.lock` resolves 0.5.1 from the registry; `chores.yml` `FS_CORE_REF` is `v0.5.1`. Pin-agreement tests run in the unit tier. | Merged. The downstream git-revision build is CI-only. |
+| CORE-01 pin | `Cargo.toml` pins `rust-fs-core = "=0.5.1"` from the registry, with no path override; `Cargo.lock` and `fuzz/Cargo.lock` resolve 0.5.1 from the registry; `chores.yml` `FS_CORE_REF` and the release pins use `v0.5.1`. Pin-agreement tests run in the unit tier. | `cargo metadata --locked` resolved the registry crate locally. A clean downstream crate using git revision `5ad2304` compiled locally without a path override; the API map and full CI evidence still need audit. |
 | CORE-02 primitives | `salvage::superblock_copies`, `root_tree_candidates`, `scan_tree_blocks`, `walk_tree`; `tests/salvage_superblock_oracle.rs`, `tests/salvage_roots_oracle.rs`, `tests/salvage_tree_oracle.rs` (a leaf broken in every copy is reported and the walk goes on). | Merged. |
 | CORE-03 checksums | `salvage::CsumTree` (`Recorded`, `Missing`, `Unreadable`), `verify_data`, `SectorTally`; `tests/salvage_data_oracle.rs` (`healthy_data_verifies_as_btrfs_check_says`, `a_damaged_data_sector_is_named_as_btrfs_check_names_it`). | Merged. |
 | CORE-04 device bytes | `Layout::physical_runs`, `ExtentClaim::inline_logical`; `tests/salvage_data_oracle.rs::extents_lie_where_btrfs_map_logical_says`. | Merged. |
@@ -21,13 +21,13 @@ does not claim a local pass.
 | CORE-06 volume and primitive | `layers::BtrfsVolume` implements `VolumeAPI`, `OpenVolume`, `PrimitiveAPI`; `probe`, `open`, `open_for_salvage`; `geometry` reports `layout: None`. `tests/layers_conformance.rs` (`healthy_fixtures_conform`, `damaged_copies_conform`). | Merged. |
 | CORE-07 salvage adapter | `layers::BtrfsAdapter` implements `SalvageAdapter`; `tests/layers_conformance.rs` and `tests/layers_salvage_conformance.rs` (`the_salvage_adapter_conforms`). Named gaps: `DeletedCandidates`, `DeletedExtents`, `ClusterSteps`, `GeometryHypotheses`. | Merged. The named gaps are open work, not claimed here. |
 | CORE-08 kernel match | `tests/layers_kernel_oracle.rs`: `the_file_layer_lists_what_the_kernel_lists`, `the_salvage_verbs_rebuild_what_the_kernel_lists`, on six fixtures including subvolumes and snapshots. | Merged. |
-| CORE-09 oracle targets | Floors in `.github/test-floors.txt` (`layers_conformance` 2, `layers_salvage_conformance` 1, `layers_kernel_oracle` 2, plus the salvage oracles). No expected-failure or ignored entries remain in `tests/` or `src/`. | Merged. Full-depth pass is CI-only. |
+| CORE-09 oracle targets | Floors in `.github/test-floors.txt` (`layers_conformance` 4, `layers_salvage_conformance` 1, `layers_kernel_oracle` 2, plus the salvage oracles). No expected-failure or ignored entries remain in `tests/` or `src/`. | Merged. Full-depth pass is CI-only. |
 | CORE-10 openers | `Filesystem::mount`, `mount_with_cache`, `mount_ignoring_log` deprecated from 0.12.0 as thin wrappers (#806). `layers_conformance::salvage_browses_committed_trees_and_reports_unreplayed_log` checks the validating refusal, committed bytes through `FileAPI`, and the health notice. | `layers_conformance::dirty_log_salvage_reports_a_separate_mount_refusal` checks that the metadata-only refusal remains visible when a dirty log is also present. Both tests require the generated fixture and a full-depth run. |
 
 ## Still open
 
-- Downstream git-revision build (CORE-01), full-depth oracle run (CORE-09),
-  and the baseline tiers rerun (issue completion gate): CI-only.
+- Full-depth oracle run (CORE-09) and the baseline tiers rerun (issue
+  completion gate): CI-only.
 - The four named salvage gaps listed under CORE-07.
 - CORE-10: run both dirty-log tests against the generated fixture.
 - Account for every source test and preserved source requirement against its
