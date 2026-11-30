@@ -885,11 +885,12 @@ fn a_log_whose_data_disagrees_with_its_checksums_is_refused_without_writing() {
 /// one: in sixteen fsync shapes, adding, removing and renaming names in
 /// committed and new directories, every log it left held `DIR_INDEX`
 /// items and `DIR_LOG_INDEX` ranges and no `DIR_ITEM` or `DIR_LOG_ITEM`
-/// at all. With no kernel replay of one to judge this crate's against,
-/// replay keeps refusing the shape before anything is written. The
-/// kernel-made directory-fsync log has each index range of `/` retyped as
-/// a hashed range, in place on a copy, its leaf still in key order and
-/// given a fresh checksum.
+/// at all. Linux 5.17 stopped logging them (commit 339d035424), and no
+/// guest here is older (`docs/log-replay.md`). With no kernel-made one to
+/// judge this crate's replay against, replay keeps refusing the shape
+/// before anything is written. The kernel-made directory-fsync log has
+/// each index range of `/` retyped as a hashed range, in place on a copy,
+/// its leaf still in key order and given a fresh checksum.
 #[test]
 fn a_log_with_a_hashed_directory_range_is_refused_without_writing() {
     an_unsupported_log_is_refused_without_writing("dirlink", |copy| {
