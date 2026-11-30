@@ -66,7 +66,7 @@ export FLTH_TEST_STUB="$sandbox/stub"
 export FLTH_TEST_GUEST_BASH="${FLTH_TEST_GUEST_BASH:-bash}"
 export FLTH_CACHE_DIR="$sandbox/cache"
 export FLTH_STATE_DIR="$sandbox/state"
-unset FLTH_CONFIG FLTH_KEEP_VM FLTH_GUEST FLTH_SLOT_WAIT FLTH_SLOT_BOOT_GRACE FS_BTRFS_TEST_TMPDIR
+unset FLTH_CONFIG FLTH_GUEST FS_BTRFS_TEST_TMPDIR
 unset FLTH_SHARED_CPUS FLTH_SHARED_DISK
 # The harness's memory admission, at CI's 4 GiB guest, answered by this guard
 # and not by the machine running it.

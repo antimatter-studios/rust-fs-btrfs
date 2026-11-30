@@ -801,7 +801,8 @@ tasks:
     desc: 'The whole suite, compiled and run INSIDE the harness VM (how a Mac runs the Linux tests)'
     # scripts/guest-suite.sh, through the harness's [test] guest_command.
     # The toolchain and the build directory live on the VM's own disk, so
-    # the first run pays a full build and later runs are incremental.
+    # the first run on a boot pays a full build, later runs on it are
+    # incremental, and both go when the guest stops.
     # The shared guest stays up for the next run; `chore vm:down` stops it.
     timeout: 180m
     on_timeout:
