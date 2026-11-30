@@ -20,13 +20,13 @@
 //! data. [`Filesystem::log`] returns every item of every log tree, raw,
 //! with accessors for the logged inodes, names and file contents.
 //!
-//! # Limited replay
+//! # Replay
 //!
-//! A writable mount can recover logged inode metadata for existing empty
-//! regular files in tree 5, a same-length rewrite of an inline extent,
-//! and a regular extent that replaces an existing file's extent over the
-//! same range (#375). References must be unchanged; other records, new
-//! inodes and namespace changes remain refused (#266).
+//! A writable mount replays the shapes listed on
+//! `Filesystem::replay_inode_only_log` and refuses every other one with
+//! [`Error::DirtyLog`] before it writes (#266). `docs/log-replay.md` maps
+//! each shape to the test that proves it.
+//!
 //! [`Filesystem::mount_ignoring_log`] opens such a volume **read-only**,
 //! reading the committed trees as the kernel's `-o ro,nologreplay`
 //! does: an explicit opt-in, because what was `fsync`ed is invisible
