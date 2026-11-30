@@ -1,6 +1,5 @@
 //! The shared export verb's help and argument contract, without an image.
-mod cli_support;
-use cli_support::*;
+use crate::cli_support::*;
 
 #[test]
 fn export_help_and_generated_docs_describe_bounded_complete_file_copying() {

@@ -7,9 +7,7 @@
 //!
 //! No fixture, no VM: the unit tier.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs::inode::FIRST_FREE_OBJECTID;
 use fs_core::{BlockDevice, FileDevice};

@@ -17,9 +17,7 @@
 // deprecation release (`layers::BtrfsVolume` replaces them).
 #![allow(deprecated)]
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs::chunk::DiskKey;
 use fs_btrfs::Filesystem;
 use fs_btrfs_test_support::{copy_sparse, fixture, oracle, temp_dir};

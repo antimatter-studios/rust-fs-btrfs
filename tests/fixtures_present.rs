@@ -38,8 +38,7 @@ use std::process::Command;
 
 use fs_btrfs_test_support::fixture_dir;
 
-#[path = "common/fixture_magic.rs"]
-mod fixture_magic;
+use crate::fixture_magic;
 
 /// What a full `chore fixtures` produces, asked of the builder itself.
 fn expected() -> Vec<String> {

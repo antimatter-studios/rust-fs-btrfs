@@ -22,9 +22,7 @@
 //! releases it, leaving the groups free. The kernel would delete a group
 //! its own `rm` emptied.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::copy_sparse;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, guest_kernel_read_ok, guest_kernel_write_ok, oracle, sha256_hex,

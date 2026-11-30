@@ -12,9 +12,7 @@
 // deprecation release (`layers::BtrfsVolume` replaces them).
 #![allow(deprecated)]
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs::Filesystem;
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};

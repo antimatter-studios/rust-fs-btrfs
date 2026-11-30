@@ -1,8 +1,6 @@
 //! CLI xattrs against the kernel's getfattr dump, including raw byte names.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{fixture, guest_kernel_read_ok, guest_kernel_write_ok};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;

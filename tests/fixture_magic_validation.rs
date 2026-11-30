@@ -4,8 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-#[path = "common/fixture_magic.rs"]
-mod fixture_magic;
+use crate::fixture_magic;
 
 const MAGIC_AT: u64 = 65536 + 64;
 const SMALL_IMAGE: u64 = MAGIC_AT + 9;

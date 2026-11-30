@@ -10,9 +10,7 @@
 //!   btrfs-progs (`dump-tree`, `btrfs-map-logical`), not by this crate, so
 //!   the test cannot share a misreading with the code it checks.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::copy_sparse;
 use fs_btrfs_test_support::{dump_super, dump_tree, fixture, oracle};
 use std::path::Path;

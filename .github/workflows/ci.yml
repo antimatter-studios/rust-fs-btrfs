@@ -66,10 +66,9 @@ name: CI
 # tests it executed on a known-good run, because `cargo test` exits 0 on
 # "0 passed; 0 failed" and a suite that empties from the inside reports
 # green having stopped checking. Those numbers now live in
-# .github/test-floors.txt, one per integration target, and
-# ../rust-fs-core/scripts/test-floor.sh checks each of them against that target's own
-# `test result:` line in the tier log. Same guard, one file, and it no
-# longer requires the workflow to name every suite.
+# .github/test-floors.txt, one per integration suite. The floor checker
+# counts the passing tests for each module of the combined binary and
+# reads the result summaries for the standalone targets.
 #
 # THE OUTPUT BUDGET IS IN THE TASKS, so it is in this workflow too. Each
 # tier writes its full output to tmp/logs/<tier>.log and prints a verdict;
@@ -334,8 +333,8 @@ jobs:
       - name: Both hole representations match the kernel, shared items too
         run: |
           ../rust-fs-core/scripts/tier.sh hole-prealloc hole-prealloc 400 30000 -- \
-            scripts/test.sh --locked --profile test --test cow_write_oracle \
-            a_write_within_size_from_a_hole_into_preallocation -- --show-output
+            scripts/test.sh --locked --profile test --test main \
+            suite::cow_write_oracle::a_write_within_size_from_a_hole_into_preallocation -- --show-output
           bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored hole-prealloc 5
       # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
       # kept with the tier logs. The floors count tests; these lists name
@@ -514,16 +513,15 @@ jobs:
         # instead of holding the runner until the job's 180 minutes end.
         timeout-minutes: 120
         run: chore test
-      # THE FLOORS. Per target against the whole-suite log, which is the
-      # one run that builds every integration target, plus a total for
-      # each tier that runs on its own. A target missing from the log
-      # counts as zero, so a suite that stopped being built fails here.
+      # THE FLOORS. Per module or standalone target against the
+      # whole-suite log, plus a total for each tier that runs on its own.
+      # A suite missing from the log counts as zero.
       - name: Every suite executed its tests
-        run: bash ../rust-fs-core/scripts/test-floor.sh --targets .github/test-floors.txt suite
+        run: bash scripts/test-suite-floors.sh tmp/logs/suite.log
       # Each of these is what that tier executed on a green `chore test`
       # of this branch, exactly. A tier runs on its own in some job here
       # and inside the whole-suite run in others, so it needs a total of
-      # its own: the per-target file above only sees the suite log.
+      # its own: the per-suite file above only sees the suite log.
       # --refuse-ignored on every count: libtest prints `N ignored` and
       # exits 0, and a run once passed every job with two doc-tests
       # ignored (#371). tests/scripts/no-ignored-tests.sh holds the flag.

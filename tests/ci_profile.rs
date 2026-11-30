@@ -41,8 +41,8 @@
 //! and always did. What matters is which *targets* those runs build.
 //! Three of the four tiers -- `test:images`, `test:oracle`,
 //! `test:kernel` -- take their targets from
-//! `scripts/test-targets.sh <tier>`, which emits nothing but
-//! `--test <name>` arguments, and `cargo test --test <name>` selects one
+//! `scripts/test-targets.sh <tier>`, which emits `--test main` with
+//! module filters. `cargo test --test main` selects one
 //! integration target and never builds the library's own unit tests.
 //! The whole-suite run in `test:native` does build them, and is
 //! `--release`. So "does any debug `cargo test` run on this trigger" is
@@ -103,7 +103,7 @@ use std::process::Command;
 const UNIT_TASK: &str = "test:unit";
 
 /// The tier of `scripts/test-targets.sh` whose target list contains the
-/// library. The other three emit nothing but `--test <name>`.
+/// library. The other three select the integration binary and filter its modules.
 const TIER_COVERING_THE_LIBRARY: &str = "unit";
 
 fn manifest_dir() -> PathBuf {
@@ -160,7 +160,7 @@ fn read_or_panic(path: &Path) -> String {
 ///   spellings now. `cargo test --test csum_oracle` is a genuine debug
 ///   run that builds no library unit test whatsoever; so is
 ///   `scripts/test.sh $(scripts/test-targets.sh oracle)`, because that
-///   tier prints one `--test <name>` per file and nothing else.
+///   tier selects only `--test main` and filters its modules.
 ///   Counting either would report the defect as already fixed. See
 ///   [`selects_the_library_unit_tests`].
 ///
@@ -223,7 +223,7 @@ const LIBRARY_COVERING_FLAGS: [&str; 3] = ["--lib", "--tests", "--all-targets"];
 ///    `$(scripts/test-targets.sh <tier>)` is covered exactly when that
 ///    tier is `unit` -- the only one whose output begins `--lib`, which
 ///    [`the_unit_tier_target_list_still_names_the_library`] is what
-///    proves. The others print `--test <name>` per file, so a run using
+///    proves. The others select only `--test main`, so a run using
 ///    one builds no library unit test at all, and the substitution hides
 ///    from this scan what the flags would not;
 /// 3. otherwise a `--test <name>` restricts the build to one integration
@@ -951,7 +951,7 @@ fn the_pr_gate_still_tests_the_library_in_a_profile_that_can_see_an_overflow() {
          without `--release`, so a defect whose only symptom is an arithmetic overflow \
          panic can merge without the PR gate ever seeing it. A tier taking its targets \
          from `scripts/test-targets.sh` with any tier but `{TIER_COVERING_THE_LIBRARY}` \
-         does not count: those lists are `--test <name>` per file, which builds one \
+         does not count: those lists select `--test main`, which builds one \
          integration target and no library unit tests at all. The whole-suite run does \
          cover them, and does not help either -- it is `--release`, where the checks are \
          off by design.",
@@ -1083,7 +1083,7 @@ fn the_unit_tier_target_list_still_names_the_library() {
 /// pinned below anyway, because the parser must go on refusing it. The
 /// shape did not leave with the job: `chore test:images`, `test:oracle`
 /// and `test:kernel` are the same runs one substitution away, since
-/// `scripts/test-targets.sh <tier>` prints `--test <name>` per file for
+/// `scripts/test-targets.sh <tier>` selects `--test main` with module filters for
 /// all three. Both spellings are asserted here, so a future edit
 /// widening the parser to count either fails rather than quietly
 /// reporting this repository's defect as fixed.
@@ -1124,7 +1124,7 @@ scripts/test.sh --locked $(scripts/test-targets.sh oracle)
 ";
     assert!(
         runs_covering_the_library_unit_tests(another_tiers_target_list).is_empty(),
-        "`$(scripts/test-targets.sh oracle)` expands to `--test <name>` per file, so this \
+        "`$(scripts/test-targets.sh oracle)` selects `--test main` with module filters, so this \
          builds one integration target per suite and no library unit test; the \
          substitution must not hide from the guard what the flags would not"
     );
@@ -1904,8 +1904,8 @@ EXPECT_OVERFLOW_CHECKS=1 cargo test --locked --lib
 
     /// THE TIER NAME IS PART OF THE TARGET LIST. A run whose targets
     /// come from a substitution is covered exactly when that
-    /// substitution is the `unit` tier; the others print `--test <name>`
-    /// per file, which is the test above with the flags out of sight.
+    /// substitution is the `unit` tier; the others select `--test main`
+    /// with module filters, which is the test above with the flags out of sight.
     #[test]
     fn the_tier_a_target_list_comes_from_decides_whether_it_counts() {
         for tier in ["images", "oracle", "kernel"] {
@@ -1913,7 +1913,7 @@ EXPECT_OVERFLOW_CHECKS=1 cargo test --locked --lib
             assert_eq!(
                 runs_covering_the_library_unit_tests(&line),
                 Vec::<String>::new(),
-                "the {tier} tier's target list is `--test <name>` per file and builds no \
+                "the {tier} tier selects `--test main` with module filters and builds no \
                  library unit test"
             );
         }

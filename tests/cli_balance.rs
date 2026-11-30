@@ -8,9 +8,7 @@
 //!
 //! No fixture, no VM: the unit tier.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs::chunk::block_group as bg;
 use fs_btrfs::{ChunkProfile, Filesystem};
 use fs_core::{BlockDevice, FileDevice};

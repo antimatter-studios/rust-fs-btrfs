@@ -7,9 +7,7 @@
 //! A label too long for its field is refused and the volume left as it
 //! was.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::copy_sparse;
 use fs_btrfs_test_support::{assert_btrfs_check_clean, dump_super, fixture, guest_kernel_read_ok};
 

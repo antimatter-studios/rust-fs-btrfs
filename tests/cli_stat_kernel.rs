@@ -8,9 +8,7 @@
 //! Nested subvolume identity comes from `btrfs inspect-internal rootid`.
 //! The compression property is null when absent, not a guessed algorithm.
 
-mod cli_support;
-
-use cli_support::*;
+use crate::cli_support::*;
 use fs_btrfs_test_support::{guest_kernel_write, oracle};
 
 /// One line per path: `LABEL|` then the guest's `stat -c FORMAT`.
