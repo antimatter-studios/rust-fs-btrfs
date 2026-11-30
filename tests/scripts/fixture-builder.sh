@@ -250,6 +250,52 @@ PY
         || fail "replay payload bytes differ"
 fi
 
+# Ask for two outputs of one cold recipe and one already on disk.
+ensure_disks="$sandbox/pilot/consumer/test-disks"
+ensure_harness="$sandbox/pilot/fs-linux-test-harness/scripts"
+mkdir -p "$ensure_disks" "$ensure_harness"
+cp "$DRIVER" "$ensure_disks/"
+printf 'existing fixture\n' > "$ensure_disks/btrfs-default.img"
+cp "$ensure_disks/btrfs-default.img" "$sandbox/baseline.img"
+export FB_ENSURE_LOG="$sandbox/ensure-run"
+export FB_ENSURE_SHARE="$sandbox/ensure-share"
+touch "$ensure_harness/vm-session.sh"
+cat > "$ensure_harness/vm.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+    share) printf '%s\n' "$FB_ENSURE_SHARE" ;;
+    run)
+        printf '%s\n' "$2" >> "$FB_ENSURE_LOG"
+        printf '%s' '_BHRfS_M' | dd of="$FB_ENSURE_SHARE/fixtures/btrfs-rich.img" bs=1 seek=65600 status=none
+        printf 'superblock dump\n' > "$FB_ENSURE_SHARE/fixtures/btrfs-rich.superdump"
+        ;;
+    *) exit 2 ;;
+esac
+STUB
+chmod +x "$ensure_harness/vm.sh"
+ensure() { bash "$ensure_disks/build-fixtures.sh" --ensure "$@"; }
+
+out="$(ensure btrfs-default.img 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$FB_ENSURE_LOG" ] && ok "a warm request does not start the guest" \
+    || fail "a warm request does not start the guest: $out"
+
+# Even a file that happens to exist must be in the builder's artifact list.
+touch "$ensure_disks/unknown.img"
+out="$(ensure btrfs-rich.img unknown.img 2>&1)"; rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"unknown artefact 'unknown.img'"* ]] && [ ! -e "$FB_ENSURE_LOG" ] \
+    && ok "an unknown artifact is refused before building" \
+    || fail "an unknown artifact is refused before building: $out"
+
+out="$(ensure btrfs-default.img btrfs-rich.img btrfs-rich.superdump 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$FB_ENSURE_LOG")" = 'bash /repo/test-disks/guest-build-images.sh /share/fixtures rich' ] \
+    && [ -f "$ensure_disks/btrfs-rich.img" ] && [ -f "$ensure_disks/btrfs-rich.superdump" ] \
+    && ok "two cold outputs call just their common recipe once" \
+    || fail "two cold outputs call just their common recipe once: $out"
+cmp -s "$ensure_disks/btrfs-default.img" "$sandbox/baseline.img" \
+    && ok "a warm artifact keeps its original bytes" \
+    || fail "a warm artifact keeps its original bytes"
+
 if [ "$fails" -gt 0 ]; then
     echo "FAIL  $fails fixture-builder violation(s)" >&2
     exit 1
