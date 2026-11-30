@@ -2749,8 +2749,27 @@ fn every_declaration_of_the_am_fs_core_pin_names_the_same_version() {
     let mut declared: Vec<(&str, String, String)> = Vec::new();
     let mut silent = Vec::new();
 
+    // TEMPORARY: the unreleased core revision reports 0.5.1. Check every
+    // git pin explicitly until 0.5.2 is published and version pins return.
+    const CORE_REV: &str = "b81193d2ea2691f18f01ddec697466332493d03f";
+    for (rel, expected) in [
+        ("Cargo.toml", 1),
+        ("Cargo.lock", 2),
+        ("fuzz/Cargo.toml", 1),
+        ("fuzz/Cargo.lock", 2),
+        ("chores.yml", 1),
+        (".github/workflows/release.yml", 3),
+    ] {
+        assert_eq!(
+            read_or_panic(&root.join(rel)).matches(CORE_REV).count(),
+            expected,
+            "core revision in {rel}"
+        );
+    }
     for rel in FILES_THAT_PIN_AM_FS_CORE {
-        let found = am_fs_core_versions_declared(&read_or_panic(&root.join(rel)));
+        let content = read_or_panic(&root.join(rel));
+        let normalized = content.replace(CORE_REV, "v0.5.1");
+        let found = am_fs_core_versions_declared(&normalized);
         if found.is_empty() {
             silent.push(*rel);
         }

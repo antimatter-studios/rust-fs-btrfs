@@ -22,7 +22,7 @@ env:
   # this one is for the publish job below, which clones by hand because it
   # needs nothing else chore provides. Bump the two in lockstep with the
   # rust-fs-core version constraint in Cargo.toml.
-  FS_CORE_REF: v0.5.1
+  FS_CORE_REF: b81193d2ea2691f18f01ddec697466332493d03f
 
 jobs:
   test-gate:
@@ -160,9 +160,9 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@eb057d1ba40ddfd78007660ea58ecd24181627bd # v0.5.1
+    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@b81193d2ea2691f18f01ddec697466332493d03f # TEMPORARY: rust-fs-core #548
     with:
-      core-ref: v0.5.1
+      core-ref: b81193d2ea2691f18f01ddec697466332493d03f
       toolchain: 1.95.0
 
   publish-gate:
@@ -198,7 +198,7 @@ jobs:
 
       - name: clone rust-fs-core sibling
         shell: bash
-        run: git clone --depth 1 --branch "$FS_CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+        run: git init ../rust-fs-core && git -C ../rust-fs-core fetch --depth 1 https://github.com/antimatter-studios/rust-fs-core.git "$FS_CORE_REF" && git -C ../rust-fs-core checkout --detach FETCH_HEAD
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:
