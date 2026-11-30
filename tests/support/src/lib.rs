@@ -214,33 +214,51 @@ pub fn copy_sparse(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<(
     }
 }
 
-/// A disk-backed, sparse copy of an image at one point in a test. The copy is
-/// removed when the snapshot drops, including when an assertion panics.
-pub struct ImageSnapshot(PathBuf);
+/// An image file in the scratch directory, removed when it drops,
+/// including when an assertion panics: a snapshot from [`snapshot_image`]
+/// or a blank volume from [`scratch_image`].
+pub struct ScratchImage(PathBuf);
 
-impl ImageSnapshot {
+impl ScratchImage {
     pub fn path(&self) -> &Path {
         &self.0
     }
 }
 
-impl Drop for ImageSnapshot {
+impl Drop for ScratchImage {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
 }
 
-/// Preserve an image without keeping its bytes in the test process's RAM.
-pub fn snapshot_image(image: impl AsRef<Path>) -> io::Result<ImageSnapshot> {
+/// A file name in the scratch directory no other scratch image in this
+/// process has, so tests running at once never share one.
+fn unique_scratch_path(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = format!(
-        "image-snapshot-{}-{}.img",
+    temp_dir().join(format!(
+        "{tag}-{}-{}.img",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let path = temp_dir().join(name);
+    ))
+}
+
+/// Preserve an image without keeping its bytes in the test process's RAM.
+pub fn snapshot_image(image: impl AsRef<Path>) -> io::Result<ScratchImage> {
+    let path = unique_scratch_path("image-snapshot");
     copy_sparse(image, &path)?;
-    Ok(ImageSnapshot(path))
+    Ok(ScratchImage(path))
+}
+
+/// A blank, sparse image of `len` bytes for a test to build a volume in.
+///
+/// A volume a test formats and writes lives here, on disk, rather than in
+/// a device held in memory: only the blocks written take space, and the
+/// test process holds no more of the image than the block it is working on.
+pub fn scratch_image(tag: &str, len: u64) -> io::Result<ScratchImage> {
+    let path = unique_scratch_path(tag);
+    let image = ScratchImage(path);
+    fs::File::create(image.path())?.set_len(len)?;
+    Ok(image)
 }
 
 /// The first byte where two images differ, or their differing lengths.
@@ -325,7 +343,7 @@ pub fn assert_images_differ(left: impl AsRef<Path>, right: impl AsRef<Path>, con
 }
 
 #[track_caller]
-pub fn assert_image_unchanged(image: impl AsRef<Path>, before: &ImageSnapshot, context: &str) {
+pub fn assert_image_unchanged(image: impl AsRef<Path>, before: &ScratchImage, context: &str) {
     assert_images_equal(image, before.path(), context);
 }
 

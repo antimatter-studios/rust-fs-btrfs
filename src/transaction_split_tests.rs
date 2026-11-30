@@ -6,13 +6,13 @@ use crate::btree::KeyPtr;
 use crate::chunk::DiskKey;
 use crate::leaf_edit::OwnedItem;
 use crate::tree_write::{self, BlockIdentity, LeafItem};
-use fs_core::{BlockDevice, BlockRead};
-use std::sync::{Arc, Mutex};
+use fs_core::{BlockDevice, BlockRead, FileDevice};
+use std::sync::Arc;
 
 /// Synthetic removal shapes isolate planning and rendering. The on-disk
 /// encoding and accounting oracle is in cow_write_oracle.rs (#548).
 fn emptied_tree(keep_right: bool) -> (Filesystem, Plan, DataWrite, u64, Vec<u64>) {
-    let dev = Arc::new(Sparse::default());
+    let dev = scratch_device();
     crate::mkfs::format(dev.as_ref(), &crate::mkfs::Options::default()).unwrap();
     let fs = Filesystem::open_read_only(dev.clone() as Arc<dyn BlockRead>, 0).unwrap();
     let root = fs.tree_root(objectid::FS_TREE).unwrap();
@@ -285,39 +285,12 @@ fn an_emptied_root_node_becomes_one_empty_leaf() {
     );
 }
 
-#[derive(Default)]
-struct Sparse(Mutex<BTreeMap<u64, [u8; 512]>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        for (i, b) in buf.iter_mut().enumerate() {
-            let at = offset + i as u64;
-            *b = sectors.get(&(at / 512)).map_or(0, |s| s[at as usize % 512]);
-        }
-        Ok(())
-    }
-
-    fn size_bytes(&self) -> u64 {
-        256 << 20
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        for (i, b) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors.entry(at / 512).or_insert([0; 512])[at as usize % 512] = *b;
-        }
-        Ok(())
-    }
-    fn flush(&self) -> fs_core::Result<()> {
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
+/// A blank 256 MiB volume for a test to format: a sparse scratch image on
+/// disk, opened read-write. The file is unlinked as soon as it is open, so
+/// it goes with the last handle to the device, even when a test panics.
+fn scratch_device() -> Arc<FileDevice> {
+    let image = fs_btrfs_test_support::scratch_image("transaction-split", 256 << 20).unwrap();
+    Arc::new(FileDevice::open_rw(image.path()).unwrap())
 }
 
 fn key(objectid: u64) -> DiskKey {
@@ -335,7 +308,7 @@ fn cascade(root_room: usize, height: u8) -> (Plan, Vec<u64>) {
 }
 
 fn cascade_with_items(root_room: usize, height: u8, added: usize) -> (Plan, Vec<u64>) {
-    let dev = Arc::new(Sparse::default());
+    let dev = scratch_device();
     crate::mkfs::format(
         dev.as_ref(),
         &crate::mkfs::Options {
@@ -368,7 +341,7 @@ fn cascade_with_items(root_room: usize, height: u8, added: usize) -> (Plan, Vec<
 
     struct Shape<'a> {
         fs: &'a Filesystem,
-        dev: &'a Sparse,
+        dev: &'a FileDevice,
         next: &'a mut u64,
         number: &'a mut u64,
         path: &'a mut Vec<u64>,
@@ -559,7 +532,7 @@ fn a_root_whose_parts_fill_one_node_grows_one_level() {
 /// new level-two root at both, every part once and in key order (#649).
 #[test]
 fn the_levels_above_a_split_root_hold_every_part_in_key_order() {
-    let dev = Arc::new(Sparse::default());
+    let dev = scratch_device();
     crate::mkfs::format(
         dev.as_ref(),
         &crate::mkfs::Options {
@@ -631,7 +604,7 @@ fn the_levels_above_a_split_root_hold_every_part_in_key_order() {
 /// the same objectid. Address routing must select the record's leaf.
 #[test]
 fn an_extent_record_precedes_a_leaf_starting_with_its_keyed_references() {
-    let dev = Arc::new(Sparse::default());
+    let dev = scratch_device();
     crate::mkfs::format(dev.as_ref(), &crate::mkfs::Options::default()).unwrap();
     let fs = Filesystem::open_read_only(dev.clone() as Arc<dyn BlockRead>, 0).unwrap();
     let group = fs
