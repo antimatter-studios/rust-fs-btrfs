@@ -12,7 +12,7 @@
 use fs_btrfs::capi::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, guest_kernel_read_ok, guest_kernel_write_ok, oracle, sha256_hex,
-    temp_path,
+    unique_temp_path,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::path::PathBuf;
@@ -31,7 +31,7 @@ impl Scratch {
     /// on a `nodatasum` remount, an ordinary copy-on-write file in two
     /// extents that ends partway through a sector.
     fn new(name: &str) -> Self {
-        let dir = PathBuf::from(temp_path!("{name}"));
+        let dir = unique_temp_path(name);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");
         std::fs::File::create(&image)

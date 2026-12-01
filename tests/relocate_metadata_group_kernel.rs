@@ -7,7 +7,7 @@ use fs_btrfs::fs::Filesystem;
 use fs_btrfs::Error;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    temp_path,
+    unique_temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str, profile: &str) -> Self {
-        let dir = PathBuf::from(temp_path!("{name}"));
+        let dir = unique_temp_path(name);
         std::fs::create_dir_all(&dir).unwrap();
         let scratch = Self(dir);
         std::fs::File::create(scratch.image())

@@ -14,7 +14,7 @@ use fs_btrfs::balance::profile_bits;
 use fs_btrfs::capi::*;
 use fs_btrfs::chunk::block_group as bg;
 use fs_btrfs::{mkfs, ChunkProfile, Filesystem};
-use fs_btrfs_test_support::{assert_image_unchanged, snapshot_image, temp_path};
+use fs_btrfs_test_support::{assert_image_unchanged, snapshot_image, unique_temp_path};
 use fs_core::{BlockDevice, FileDevice};
 use std::ffi::{c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir = PathBuf::from(temp_path!("{name}"));
+        let dir = unique_temp_path(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");

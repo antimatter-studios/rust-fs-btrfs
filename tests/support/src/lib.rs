@@ -231,15 +231,28 @@ impl Drop for ScratchImage {
     }
 }
 
-/// A file name in the scratch directory no other scratch image in this
-/// process has, so tests running at once never share one.
-fn unique_scratch_path(tag: &str) -> PathBuf {
+/// A path in the scratch directory, starting with `tag`, that no other call
+/// in this process returns, for a test's own file or directory.
+///
+/// Every test runs in one binary, so two tests that chose the same tag
+/// would otherwise share a directory: one test's cleanup then removed the
+/// other's image, or its writes landed in the other's volume (#868). The
+/// path names this process and a count, so a tag need not be unique.
+pub fn unique_temp_path(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     temp_dir().join(format!(
-        "{tag}-{}-{}.img",
+        "{tag}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+/// A file name in the scratch directory no other scratch image in this
+/// process has, so tests running at once never share one.
+fn unique_scratch_path(tag: &str) -> PathBuf {
+    let mut path = unique_temp_path(tag).into_os_string();
+    path.push(".img");
+    PathBuf::from(path)
 }
 
 /// Preserve an image without keeping its bytes in the test process's RAM.

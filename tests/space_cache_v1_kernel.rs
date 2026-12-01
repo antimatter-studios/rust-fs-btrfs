@@ -30,7 +30,7 @@
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_super, dump_tree, guest_kernel_write_ok, oracle, sha256_hex,
-    temp_path,
+    unique_temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};
@@ -52,7 +52,7 @@ impl Scratch {
     /// group's cache is saved. The file is sparse, so the size costs
     /// nothing.
     fn new(name: &str) -> Self {
-        let dir = PathBuf::from(temp_path!("{name}"));
+        let dir = unique_temp_path(name);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");
         std::fs::File::create(&image)

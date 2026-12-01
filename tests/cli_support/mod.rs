@@ -46,14 +46,11 @@ pub fn tool(name: &str) -> Command {
     cmd
 }
 
-/// A fresh scratch directory for this process, under the repository's
-/// tmp/ like every other test's.
+/// A fresh scratch directory of the caller's own, under the repository's
+/// tmp/ like every other test's: no other call returns it, so two tests
+/// with the same tag never share one (#868).
 pub fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(fs_btrfs_test_support::temp_path!(
-        "cli-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fs_btrfs_test_support::unique_temp_path(&format!("cli-{tag}"));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
     dir
 }

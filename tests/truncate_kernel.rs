@@ -29,7 +29,7 @@
 use fs_btrfs::capi::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    sha256_hex, temp_path, tree_item_header,
+    sha256_hex, tree_item_header, unique_temp_path,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -77,7 +77,7 @@ impl Scratch {
     /// A volume made with mkfs `features`, on which the guest kernel runs
     /// `script`; and what the script printed.
     fn made(name: &str, features: &str, script: &str) -> (Self, String) {
-        let dir = PathBuf::from(temp_path!("{name}"));
+        let dir = unique_temp_path(name);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");
         std::fs::File::create(&image)
