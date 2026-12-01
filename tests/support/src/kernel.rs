@@ -29,32 +29,16 @@
 //! fixtures cost a fraction of a second.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Output;
 use std::sync::Mutex;
 
-use crate::oracle::{guest_quote, guest_shell, repo, session, Run};
+use crate::oracle::{guest_quote, guest_shell, read_excerpt, repo, session, Run};
 
-/// Keep the start and end of checker diagnostics, even for heavily damaged images.
 fn check_excerpt(path: &Path) -> String {
-    fn read(path: &Path) -> std::io::Result<String> {
-        const EDGE: u64 = 32 * 1024;
-        let mut file = File::open(path)?;
-        let len = file.metadata()?.len();
-        let mut bytes = Vec::new();
-        if len <= 2 * EDGE {
-            file.take(2 * EDGE).read_to_end(&mut bytes)?;
-        } else {
-            (&mut file).take(EDGE).read_to_end(&mut bytes)?;
-            bytes.extend_from_slice(b"\n[btrfs check output truncated]\n");
-            file.seek(SeekFrom::Start(len - EDGE))?;
-            file.take(EDGE).read_to_end(&mut bytes)?;
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
-    read(path).unwrap_or_default()
+    read_excerpt(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 /// Mount `image` read-only in the guest and run `script` against it.

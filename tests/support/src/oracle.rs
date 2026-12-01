@@ -312,6 +312,17 @@ impl Oracle {
     /// Run it, and return what the tool did.
     #[track_caller]
     pub fn output(self) -> Output {
+        self.collect(Run::streams)
+    }
+
+    /// Keep a head and tail when the caller uses tool output as diagnostics.
+    #[track_caller]
+    pub(crate) fn output_excerpt(self) -> Output {
+        self.collect(|run, tool| run.streams_with(tool, read_excerpt))
+    }
+
+    #[track_caller]
+    fn collect(self, streams: impl FnOnce(&Run, &str) -> (Vec<u8>, Vec<u8>)) -> Output {
         session();
         for argument in self.args.iter().filter_map(Arg::as_path) {
             self.check_path(argument);
@@ -332,7 +343,7 @@ impl Oracle {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
-        let (stdout, stderr) = run.streams(&self.tool);
+        let (stdout, stderr) = streams(&run, &self.tool);
         assert!(
             code != 127,
             "the oracle tool `{}` is not installed in the harness VM. \
@@ -470,11 +481,17 @@ impl Run {
     /// Reading it as empty would look the same as a tool that printed
     /// nothing (#762).
     pub fn streams(&self, tool: &str) -> (Vec<u8>, Vec<u8>) {
-        let read = |path: &PathBuf| {
-            // Oracle::output returns std::process::Output, and dump_tree's
-            // callers need its complete text. These files are tool streams,
-            // never disk images; dump-tree may print more than 16 MiB.
-            let bytes = std::fs::read(path).unwrap_or_else(|error| {
+        // dump_tree consumers need all its output, which can exceed 16 MiB.
+        self.streams_with(tool, |path| std::fs::read(path))
+    }
+
+    fn streams_with(
+        &self,
+        tool: &str,
+        read_file: impl Fn(&Path) -> io::Result<Vec<u8>>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let read = |path: &Path| {
+            let bytes = read_file(path).unwrap_or_else(|error| {
                 panic!(
                     "`{tool}` finished in the fs-linux-test-harness VM, but its captured \
                      output {} could not be read: {error}. `chore vm:status` shows the VM.",
@@ -495,6 +512,25 @@ impl Run {
         };
         (read(&self.stdout), read(&self.stderr))
     }
+}
+
+/// Keep the start and end of oracle diagnostics.
+pub(crate) fn read_excerpt(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const EDGE: u64 = 32 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    if len <= 2 * EDGE {
+        file.take(2 * EDGE).read_to_end(&mut bytes)?;
+    } else {
+        (&mut file).take(EDGE).read_to_end(&mut bytes)?;
+        bytes.extend_from_slice(b"\n[oracle output truncated]\n");
+        file.seek(SeekFrom::Start(len - EDGE))?;
+        file.take(EDGE).read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 /// The encoding the guest's `base64 -d` reads, spelled out here rather

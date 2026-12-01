@@ -631,7 +631,7 @@ pub fn assert_btrfs_check_clean(image: &Path, tag: &str) {
     let out = oracle("btrfs")
         .args(["check", "--readonly"])
         .arg(image)
-        .output();
+        .output_excerpt();
     assert_eq!(
         out.status.code(),
         Some(0),
