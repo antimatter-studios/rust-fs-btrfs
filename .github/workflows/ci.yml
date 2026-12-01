@@ -300,6 +300,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
@@ -357,6 +360,12 @@ jobs:
           done
           du -sh target target/*/deps test-disks tmp 2>/dev/null || true
           exit "$status"
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Keep the tier logs
         uses: actions/upload-artifact@v4
         if: always()
@@ -388,6 +397,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
@@ -425,6 +437,12 @@ jobs:
             find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
           ) > fixtures.sha256
           test -s fixtures.sha256
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - uses: actions/upload-artifact@v4
         with:
           name: fixtures
@@ -454,6 +472,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
@@ -591,6 +612,12 @@ jobs:
       # the evidence -- the `[oracle vm]` / `[kernel vm]` lines -- that the
       # tools ran in the guest. tests/scripts/ci-tier-logs-uploaded.sh
       # refuses a job that runs a tier without this step.
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Keep the tier logs
         uses: actions/upload-artifact@v4
         if: always()
@@ -722,6 +749,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
@@ -771,6 +801,12 @@ jobs:
           done
           du -sh target target/*/deps test-disks tmp 2>/dev/null || true
           exit "$status"
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Keep the tier logs
         uses: actions/upload-artifact@v4
         if: always()
@@ -800,6 +836,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
@@ -859,6 +898,12 @@ jobs:
       # the evidence -- the `[oracle vm]` / `[kernel vm]` lines -- that the
       # tools ran in the guest. tests/scripts/ci-tier-logs-uploaded.sh
       # refuses a job that runs a tier without this step.
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Keep the tier logs
         uses: actions/upload-artifact@v4
         if: always()
