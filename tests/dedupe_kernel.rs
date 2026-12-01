@@ -20,7 +20,7 @@
 use fs_btrfs::capi::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    sha256_hex, temp_path,
+    sha256_hex, unique_temp_path,
 };
 use std::collections::BTreeMap;
 use std::ffi::{c_void, CStr, CString};
@@ -136,7 +136,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir = PathBuf::from(temp_path!("{name}"));
+        let dir = unique_temp_path(name);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");
         std::fs::File::create(&image)

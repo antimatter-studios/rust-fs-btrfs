@@ -169,3 +169,17 @@ fn a_refused_balance_leaves_the_image_as_it_was() {
         );
     }
 }
+
+/// tests/cli_balance_kernel.rs once used this file's tag too: both tests
+/// shared one directory in the suite's one process, and either's cleanup
+/// removed the other's image mid-run (#868). Each call owns its own.
+#[test]
+fn two_scratch_directories_with_one_tag_are_two_directories() {
+    let first = scratch_dir("balance-refused");
+    let second = scratch_dir("balance-refused");
+    assert_ne!(first, second);
+    std::fs::write(first.join("mark"), b"first").unwrap();
+    assert!(!second.join("mark").exists());
+    let _ = std::fs::remove_dir_all(&first);
+    let _ = std::fs::remove_dir_all(&second);
+}

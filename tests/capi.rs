@@ -925,7 +925,7 @@ impl WritableCopy {
     }
     fn of(image: &str, name: &str) -> Self {
         let src = fixture(image);
-        let dst = PathBuf::from(temp_path!("{name}"));
+        let dst = fs_btrfs_test_support::unique_temp_path(name);
         copy_sparse(&src, &dst)
             .unwrap_or_else(|e| panic!("copy {} to {}: {e}", src.display(), dst.display()));
         WritableCopy(dst)
