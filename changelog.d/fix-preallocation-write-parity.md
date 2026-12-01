@@ -1,7 +1,10 @@
 ### Fixed
 
-- A copy-on-write write within the file's size that starts in an unrecorded
-  hole and reaches a preallocated item now leaves the same extent items as
-  the kernel. The copied range stays together, the unwritten suffix keeps
-  its preallocated extent and reference, and already allocated bytes are
-  not counted twice in the inode's `nbytes` (#774).
+- **A write across preallocation commits as one transaction (#641).** A write
+  spanning a regular extent and a preallocated one, or running from
+  preallocation past it or past the end of the file, was committed in two
+  parts, and a crash between them left the file holding half of the write.
+  The parts now publish one superblock together, as the kernel's one
+  transaction does: cut anywhere, the file holds all of the old data or all
+  of the new. What the first part frees is not reused by the second until
+  the write is published.

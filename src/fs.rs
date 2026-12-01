@@ -498,6 +498,10 @@ pub struct Filesystem {
     /// it survives [`Self::remount_rw`], because one relocation is several
     /// committed transactions.
     pub(crate) leaving: Option<u64>,
+    /// The call [`Filesystem::in_one_transaction`] is running, whose
+    /// superblocks are held back until it ends (#641). Like
+    /// [`Self::leaving`] it survives [`Self::remount_rw`].
+    pub(crate) staging: Option<crate::staged::Staging>,
 }
 
 /// Tree blocks a mount keeps: 1024, 16 MiB at the default 16 KiB node.
@@ -914,6 +918,7 @@ impl Filesystem {
         };
         fs.compression = self.compression;
         fs.leaving = self.leaving;
+        self.carry_staging(&mut fs)?;
         Ok(fs)
     }
 
@@ -1527,6 +1532,7 @@ impl Filesystem {
             pinned: Vec::new(),
             emptying: None,
             leaving: None,
+            staging: None,
         };
         Ok(fs)
     }
@@ -1997,6 +2003,7 @@ impl Filesystem {
             pinned: Vec::new(),
             emptying: None,
             leaving: None,
+            staging: None,
         };
         Ok(fs)
     }

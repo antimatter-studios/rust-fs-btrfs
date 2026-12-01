@@ -278,7 +278,7 @@ impl Filesystem {
     }
 
     /// The allocated runs of every group, from one traversal.
-    fn allocated_by_group(&self, groups: &[BlockGroup]) -> Result<Vec<Vec<FreeExtent>>> {
+    pub(crate) fn allocated_by_group(&self, groups: &[BlockGroup]) -> Result<Vec<Vec<FreeExtent>>> {
         let root = self.tree_root(objectid::EXTENT_TREE)?;
         let reader = self.pool_reader();
         let tree = reader.tree();
@@ -582,7 +582,7 @@ impl Filesystem {
                     continue;
                 };
                 while at + nodesize <= run.end() {
-                    if !self.on_superblock_copy(at, nodesize)? {
+                    if !self.on_superblock_copy(at, nodesize)? && !self.is_pinned(at, nodesize) {
                         return Ok(at);
                     }
                     at += nodesize;
@@ -696,6 +696,13 @@ impl Filesystem {
                     // it covers once for each sector it steps.
                     if let Some(row_end) = self.superblock_row_in(at, len)? {
                         at = row_end.next_multiple_of(sectorsize);
+                        continue;
+                    }
+                    // Released by an earlier part of a call that publishes
+                    // one transaction, and still the published state's
+                    // (#641), or named by a log being replayed (#266).
+                    if let Some(pin_end) = self.pinned_end(at, len) {
+                        at = pin_end.next_multiple_of(sectorsize);
                         continue;
                     }
                     // Taken: what is left of the run either side of it.

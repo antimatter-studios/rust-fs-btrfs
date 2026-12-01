@@ -107,6 +107,7 @@ pub mod resize;
 pub mod salvage;
 pub mod scrub;
 pub mod send;
+mod staged;
 pub mod subvol;
 pub mod super_write;
 pub mod superblock;

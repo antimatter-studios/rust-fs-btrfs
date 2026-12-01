@@ -899,10 +899,18 @@ impl Filesystem {
     }
 
     /// Whether `[at, at + len)` overlaps a range this mount has pinned.
-    fn is_pinned(&self, at: u64, len: u64) -> bool {
+    pub(crate) fn is_pinned(&self, at: u64, len: u64) -> bool {
+        self.pinned_end(at, len).is_some()
+    }
+
+    /// The end of the furthest-reaching pinned range `[at, at + len)`
+    /// overlaps: where a search for room can carry on past it.
+    pub(crate) fn pinned_end(&self, at: u64, len: u64) -> Option<u64> {
         self.pinned
             .iter()
-            .any(|&(start, n)| at < start.saturating_add(n) && start < at.saturating_add(len))
+            .filter(|&&(start, n)| at < start.saturating_add(n) && start < at.saturating_add(len))
+            .map(|&(start, n)| start.saturating_add(n))
+            .max()
     }
 
     /// The root block a `ROOT_ITEM` names, or `None` if its body does
