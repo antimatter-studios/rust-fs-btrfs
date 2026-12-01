@@ -29,10 +29,33 @@
 //! fixtures cost a fraction of a second.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::process::Output;
 use std::sync::Mutex;
 
 use crate::oracle::{guest_quote, guest_shell, in_guest, repo, session, Run};
+
+/// Keep the start and end of checker diagnostics, even for heavily damaged images.
+fn check_excerpt(path: &Path) -> String {
+    fn read(path: &Path) -> std::io::Result<String> {
+        const EDGE: u64 = 32 * 1024;
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let mut bytes = Vec::new();
+        if len <= 2 * EDGE {
+            file.take(2 * EDGE).read_to_end(&mut bytes)?;
+        } else {
+            (&mut file).take(EDGE).read_to_end(&mut bytes)?;
+            bytes.extend_from_slice(b"\n[btrfs check output truncated]\n");
+            file.seek(SeekFrom::Start(len - EDGE))?;
+            file.take(EDGE).read_to_end(&mut bytes)?;
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+    read(path).unwrap_or_default()
+}
 
 /// Mount `image` read-only in the guest and run `script` against it.
 ///
@@ -485,6 +508,7 @@ pub struct VariantVerdict {
     pub check_status: i32,
     /// Everything `btrfs check` printed, both streams.
     pub check_output: String,
+    pub check_skipped: bool,
 }
 
 /// MOUNT MANY VARIANTS OF ONE IMAGE, IN ONE GUEST CALL: for each, build
@@ -614,6 +638,8 @@ variant() {{
     btrfs check --readonly "$work/image" > "$out/check" 2>&1 || c=$?
     echo "$c" > "$out/check.status"
     restore_patches "$@"
+    # Inspect the full transcript. The excerpt may hide a skipped pass.
+    LC_ALL=C awk 'tolower($0) ~ /skip/ && !index($0, "checking quota groups skipped (not enabled on this FS)") {{ print "1"; exit }}' "$out/check" > "$out/check.skipped"
 }}
 {calls}btrfs device scan --forget >/dev/null 2>&1 || true
 echo done > "$res/finished""#,
@@ -664,7 +690,8 @@ echo done > "$res/finished""#,
                     .map(str::to_string)
                     .collect(),
                 check_status: number(index, "check.status"),
-                check_output: read(index, "check"),
+                check_output: check_excerpt(&results.join(index.to_string()).join("check")),
+                check_skipped: read(index, "check.skipped").trim() == "1",
             }
         })
         .collect();
@@ -832,7 +859,7 @@ printf %s "$status" > {status}"#,
         );
     };
     let (stdout, stderr) = run.streams("the pool oracle's script");
-    let check_text = std::fs::read_to_string(&check).unwrap_or_default();
+    let check_text = check_excerpt(&check);
     let check_code = std::fs::read_to_string(&check_status)
         .ok()
         .and_then(|s| s.trim().parse().ok())

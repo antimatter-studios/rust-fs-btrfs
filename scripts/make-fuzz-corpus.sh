@@ -84,13 +84,20 @@ def write(kind, name, data):
     with open(os.path.join(root, kind, name), 'wb') as f:
         f.write(data)
 
+def blocks(path, size):
+    with open(path, 'rb') as image:
+        for block in iter(lambda: image.read(size), b''):
+            if len(block) != size:
+                break
+            yield block
+
 total_blocks = 0
 total_items = 0
 for img_path in images:
     label = os.path.basename(img_path)[:-len('.img')]
-    img = open(img_path, 'rb').read()
-
-    sb = img[SUPER_OFFSET:SUPER_OFFSET + SUPER_LEN]
+    with open(img_path, 'rb') as image:
+        image.seek(SUPER_OFFSET)
+        sb = image.read(SUPER_LEN)
     assert sb[64:72] == MAGIC, f"{label}: no btrfs magic in the superblock"
     write('superblock', f'{label}.bin', sb)
 
@@ -103,8 +110,7 @@ for img_path in images:
     # behind one entry point, so one of each shape is kept.
     seen_blocks = set()
     seen_items = {INODE_ITEM: 0, XATTR_ITEM: 0, DIR_ITEM: 0, CHUNK_ITEM: 0}
-    for at in range(0, len(img) - nodesize + 1, nodesize):
-        block = img[at:at + nodesize]
+    for block in blocks(img_path, nodesize):
         if block[32:48] != fsid:
             continue
         nritems, = struct.unpack_from('<I', block, 96)
