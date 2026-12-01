@@ -245,30 +245,55 @@ mod tests {
 
     #[test]
     fn superblock_copies_are_held_and_read_back_until_published() {
-        struct Memory(Mutex<Vec<u8>>, Mutex<usize>);
-        impl BlockRead for Memory {
+        use fs_core::FileDevice;
+        use std::path::PathBuf;
+
+        /// A sparse image on disk, counting the writes that reach it.
+        struct Counted(FileDevice, Mutex<usize>);
+        impl BlockRead for Counted {
             fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-                let data = self.0.lock().unwrap();
-                buf.copy_from_slice(&data[offset as usize..offset as usize + buf.len()]);
-                Ok(())
+                self.0.read_at(offset, buf)
             }
             fn size_bytes(&self) -> u64 {
-                self.0.lock().unwrap().len() as u64
+                self.0.size_bytes()
             }
         }
-        impl BlockDevice for Memory {
+        impl BlockDevice for Counted {
             fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
                 *self.1.lock().unwrap() += 1;
-                self.0.lock().unwrap()[offset as usize..offset as usize + buf.len()]
-                    .copy_from_slice(buf);
-                Ok(())
+                self.0.write_at(offset, buf)
+            }
+            fn flush(&self) -> fs_core::Result<()> {
+                self.0.flush()
             }
             fn is_writable(&self) -> bool {
                 true
             }
         }
-        let memory = Arc::new(Memory(Mutex::new(vec![0; 1 << 20]), Mutex::new(0)));
-        let staged = StagedDevice::new(Arc::clone(&memory) as Arc<dyn BlockDevice>);
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let image = Scratch(PathBuf::from(fs_btrfs_test_support::temp_path!(
+            "staged-superblocks-{}.img",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(image.0.parent().unwrap()).unwrap();
+        std::fs::File::create(&image.0)
+            .and_then(|f| f.set_len(1 << 20))
+            .unwrap();
+        let disk = Arc::new(Counted(
+            FileDevice::open_rw(&image.0).unwrap(),
+            Mutex::new(0),
+        ));
+        let on_disk = |at: u64| {
+            let mut byte = [0u8];
+            disk.0.read_at(at, &mut byte).unwrap();
+            byte[0]
+        };
+        let staged = StagedDevice::new(Arc::clone(&disk) as Arc<dyn BlockDevice>);
         let primary = SUPER_OFFSETS[0];
         staged.write_at(primary, &[1; SUPERBLOCK_SIZE]).unwrap();
         staged.write_at(primary, &[2; SUPERBLOCK_SIZE]).unwrap();
@@ -276,14 +301,10 @@ mod tests {
         let mut seen = [0u8; 4];
         staged.read_at(primary - 2, &mut seen).unwrap();
         assert_eq!(seen, [0, 0, 2, 2]);
-        assert_eq!(memory.0.lock().unwrap()[primary as usize], 0);
-        assert_eq!(*memory.1.lock().unwrap(), 1, "only the data write passed");
+        assert_eq!(on_disk(primary), 0);
+        assert_eq!(*disk.1.lock().unwrap(), 1, "only the data write passed");
         staged.publish().unwrap();
-        assert_eq!(memory.0.lock().unwrap()[primary as usize], 2);
-        assert_eq!(
-            *memory.1.lock().unwrap(),
-            2,
-            "one superblock write per copy"
-        );
+        assert_eq!(on_disk(primary), 2);
+        assert_eq!(*disk.1.lock().unwrap(), 2, "one superblock write per copy");
     }
 }
