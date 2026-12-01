@@ -1,9 +1,11 @@
 //! The harness holds a seed pool for one guest operation at a time: a
 //! checker of the same devices waits while the kernel has them mounted.
 //!
-//! THIS BINARY HOLDS ONE TEST. It runs two guest operations at once on
-//! purpose, and cargo runs one test binary at a time, so alone here no other
-//! test adds guest work beside them (#822).
+//! It runs two guest operations at once on purpose (#822). Since every test
+//! shares one binary (#857), other tests' guest work runs beside them, so the
+//! reader may wait its turn before it mounts the pool: the test waits for it
+//! as long as a loaded guest takes, not a minute (a full kernel tier on a busy
+//! host took longer, 2026-12-01).
 
 use fs_btrfs_test_support::{
     copy_sparse, fixture, guest_kernel_pool_check, guest_kernel_pool_read, guest_quote, temp_path,
@@ -23,15 +25,18 @@ fn pool_check_waits_for_kernel_readback_using_the_same_device_identities() {
     let release = std::path::PathBuf::from(temp_path!("seed-registry.release"));
     let images = [sprout.to_str().unwrap(), seed.to_str().unwrap()];
     let script = format!(
-        "touch {}\nfor attempt in $(seq 1 6000); do\n\
-         [ ! -f {} ] || exit 0\nsleep 0.01\ndone\n\
+        "touch {}\nfor attempt in $(seq 1 9000); do\n\
+         [ ! -f {} ] || exit 0\nsleep 0.1\ndone\n\
          echo 'the registry test never released its kernel mount' >&2\nexit 1",
         guest_quote(ready.to_str().unwrap()),
         guest_quote(release.to_str().unwrap()),
     );
     std::thread::scope(|threads| {
         let reader = threads.spawn(|| guest_kernel_pool_read(&images, &script));
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // The reader is up once it says so. Until then it may be queued
+        // behind other tests' guest operations, so the wait is long; a reader
+        // that fails ends it at once.
+        let deadline = Instant::now() + Duration::from_secs(900);
         while !ready.is_file() && !reader.is_finished() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
