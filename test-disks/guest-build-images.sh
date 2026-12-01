@@ -1860,18 +1860,110 @@ os.close(fd)' "$kind" "$MNT"
     } > "$out.logdump.partial"
     log_tree=$(python3 - "$out.logdump.partial" <<'PY2'
 import re, sys
-dump = open(sys.argv[1]).read()
-roots = re.findall(r'\bbytenr (\d+)\b', dump.split('item 0 key (TREE_LOG', 1)[1])
-print(roots[0])
+seen = False
+with open(sys.argv[1]) as dump:
+    for line in dump:
+        if seen:
+            root = re.search(r'\bbytenr (\d+)\b', line)
+            if root:
+                print(root.group(1))
+                break
+        seen |= 'item 0 key (TREE_LOG' in line
+    else:
+        sys.exit('native dump shows no log root address')
 PY2
     )
     btrfs inspect-internal dump-tree --follow -b "$log_tree" "$copy" >> "$out.logdump.partial"
-    python3 - "$out.logdump.partial" "$kind" "$copy" <<'PY2'
-import re, sys
-dump, kind = open(sys.argv[1]).read(), sys.argv[2]
+    local committed_dump="$WORK/dirtylog-committed-tree"
+    case "$kind" in
+        extrefremoved|rmdir|linkremoved|nodesremoved)
+            btrfs inspect-internal dump-tree -t 5 "$copy" > "$committed_dump"
+            ;;
+    esac
+    python3 - "$out.logdump.partial" "$kind" "$committed_dump" <<'PY2'
+import itertools, re, sys
+
+dump, kind, tree = sys.argv[1:]
+# Every multiline attestation describes one leaf item. Keep at most one
+# rendered item while scanning the transcript; native items live in a
+# node of at most 64 KiB, so allow considerable room for textual expansion.
+ITEM_LIMIT = 1024 * 1024
+item_start = re.compile(r'^\s*item \d+ key ')
+block_start = re.compile(r'^(?:leaf|node) \d+')
+
+def iter_records(path):
+    item = []
+    size = 0
+    with open(path) as source:
+        while line := source.readline(ITEM_LIMIT + 1):
+            if item_start.match(line) or block_start.match(line):
+                if item:
+                    yield ''.join(item)
+                    item = []
+                    size = 0
+            if len(line) > ITEM_LIMIT:
+                raise ValueError(f'{path}: native dump line exceeds {ITEM_LIMIT} characters')
+            if item or item_start.match(line):
+                size += len(line)
+                if size > ITEM_LIMIT:
+                    raise ValueError(f'{path}: native dump item exceeds {ITEM_LIMIT} characters')
+                item.append(line)
+            else:
+                yield line
+    if item:
+        yield ''.join(item)
+
+def matches(pattern, path):
+    regex = re.compile(pattern)
+    for record in iter_records(path):
+        yield from regex.finditer(record)
+
+def search(pattern, path):
+    return next(matches(pattern, path), None)
+
+def count(pattern, path):
+    return sum(1 for _ in matches(pattern, path))
+
+def select(pattern, path, limit):
+    # Callers expect at most a fixed number of records. Reject surplus
+    # instead of retaining arbitrary matches or quietly dropping them.
+    found = [m.group(1) if m.re.groups == 1 else m.groups()
+             for m in itertools.islice(matches(pattern, path), limit + 1)]
+    if len(found) > limit:
+        raise ValueError(f'{path}: expected at most {limit} matches for {pattern}')
+    return found
+
+def ranges(path, directory):
+    pattern = (r'key \(%s DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
+               r'\s+dir log end (\d+)\n') % directory
+    for match in matches(pattern, path):
+        yield tuple(map(int, match.groups()))
+
+def covered(path, directory, indexes):
+    unseen = set(indexes)
+    for start, end in ranges(path, directory):
+        unseen = {i for i in unseen if not start <= i <= end}
+        if not unseen:
+            break
+    return not unseen
+
+def report_failure(exc_type, error, traceback):
+    # Retain the full evidence on disk, including on failure. Only a
+    # bounded excerpt goes to CI's log.
+    with open(dump, 'rb') as source:
+        head = source.read(4096)
+        sys.stderr.buffer.write(head)
+        if source.seek(0, 2) > len(head):
+            source.seek(max(len(head), source.tell() - 4096))
+            sys.stderr.buffer.write(b'\n[log dump excerpt]\n' + source.read(4096))
+        sys.stderr.buffer.write(b'\n')
+        sys.stderr.flush()
+    sys.__excepthook__(exc_type, error, traceback)
+
+sys.excepthook = report_failure
 want = {
     'mixedlog': r'DIR_INDEX|DIR_ITEM',
-    'compressedinline': r'type 0 \(inline\)[\s\S]*compression [1-3]|compression [1-3]',
+    'compressedinline': r'compression [1-3]',
     'externalextent': r'type 1 \(regular\)|extent data disk byte [1-9]',
     'sizechange': r'inline extent data size 4[0-9]',
     'xattr': r'XATTR_ITEM',
@@ -1892,10 +1984,10 @@ want = {
     'linkremoved': r'key \(256 DIR_LOG_INDEX \d+\) itemoff \d+ itemsize \d+\n\s+dir log end \d+\n',
     'nodesremoved': r'key \(256 DIR_LOG_INDEX \d+\) itemoff \d+ itemsize \d+\n\s+dir log end \d+\n',
 }[kind]
-assert re.search(want, dump), (kind, 'native dump does not show the unsupported shape')
+assert search(want, dump), (kind, 'native dump does not show the unsupported shape')
 if kind == 'symlink':
     # The target itself is logged, uncompressed and inline: 18 bytes.
-    assert re.search(r'inline extent data size 18 ram_bytes 18 compression 0\b', dump), \
+    assert search(r'inline extent data size 18 ram_bytes 18 compression 0\b', dump), \
         (kind, 'native dump shows no inline extent holding the link target')
 if kind == 'special':
     # Each node is named by a typed entry, and its inode item carries its
@@ -1903,10 +1995,10 @@ if kind == 'special':
     # number as the kernel keeps it: major << 20 | minor, so 240:300 and
     # 241:5. Under the umask of 022 the socket is 755, the others 644.
     for ftype in ('CHRDEV', 'BLKDEV', 'FIFO', 'SOCK'):
-        assert re.search(r'location key \(\d+ INODE_ITEM 0\) type %s\b' % ftype, dump), \
+        assert search(r'location key \(\d+ INODE_ITEM 0\) type %s\b' % ftype, dump), \
             (kind, 'native dump shows no logged entry of type', ftype)
     for mode, rdev in (('20644', 251658540), ('60644', 252706821), ('10644', 0), ('140755', 0)):
-        assert re.search(r'mode %s links 1 uid \d+ gid \d+ rdev %d\b' % (mode, rdev), dump), \
+        assert search(r'mode %s links 1 uid \d+ gid \d+ rdev %d\b' % (mode, rdev), dump), \
             (kind, 'native dump shows no logged inode of mode and rdev', mode, rdev)
 if kind == 'hardlink':
     # Each inode is logged with one reference to / holding both its
@@ -1916,12 +2008,12 @@ if kind == 'hardlink':
     # the log speaks for name g, n and m, each the inode its reference
     # gives it.
     def logged(a, b, size):
-        ref = re.search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+        ref = search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
                         r'\s+index \d+ namelen 1 name: %s\n\s+index \d+ namelen 1 name: %s\n'
                         % (a, b), dump)
         assert ref, (kind, 'native dump shows no reference naming both', a, b)
         ino = ref.group(1)
-        item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+        item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                          r'\s+generation (\d+) transid (\d+) size %d nbytes \d+\n'
                          r'\s+block group \d+ mode 100644 links (\d+) ' % (ino, size), dump)
         assert item, (kind, 'native dump shows no logged inode item of size', size, 'for', a)
@@ -1933,7 +2025,7 @@ if kind == 'hardlink':
     assert links == 2 and generation == transid, \
         (kind, 'n is not logged as created with two links', generation, transid, links)
     for name, ino in (('g', f), ('n', n), ('m', n)):
-        assert re.search(r'key \(256 DIR_INDEX \d+\) itemoff \d+ itemsize \d+\n'
+        assert search(r'key \(256 DIR_INDEX \d+\) itemoff \d+ itemsize \d+\n'
                          r'\s+location key \(%s INODE_ITEM 0\) type FILE\n[^\n]*\n\s+name: %s\n'
                          % (ino, name), dump), \
             (kind, 'native dump shows no logged entry of / naming', name)
@@ -1944,11 +2036,11 @@ if kind == 'extref':
     # exactly the three names committed past the full INODE_REF and the
     # one given after the commit. The entry of / the log speaks for names
     # the new one, f's inode, inside a logged index range.
-    ref = re.search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+    ref = search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
                     r'\s+index \d+ namelen 1 name: f\n', dump)
     assert ref, (kind, 'native dump shows no logged reference of f to /')
     f = ref.group(1)
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation (\d+) transid (\d+) size 33 nbytes \d+\n'
                      r'\s+block group \d+ mode 100644 links (\d+) ' % f, dump)
     assert item, (kind, 'native dump shows no logged inode item of f')
@@ -1956,8 +2048,8 @@ if kind == 'extref':
     assert links == 66 and 0 < generation < transid, \
         (kind, 'f is not logged as a committed inode with 66 links', generation, transid, links)
     records = []
-    for body in re.findall(r'key \(%s INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
-                           r'((?:\s+index \d+ parent \d+ namelen \d+ name: [^\n]*\n)+)' % f, dump):
+    for body in select(r'key \(%s INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
+                           r'((?:\s+index \d+ parent \d+ namelen \d+ name: [^\n]*\n)+)' % f, dump, 4):
         records += re.findall(r'index (\d+) parent (\d+) namelen \d+ name: ([^\n]*)\n', body)
     names = sorted(name for _, _, name in records)
     assert names == [('%03d' % i) * 85 for i in range(61, 65)], \
@@ -1965,44 +2057,40 @@ if kind == 'extref':
     assert all(parent == '256' for _, parent, _ in records), \
         (kind, 'an extended reference of f names a parent other than /', records)
     index = int(next(i for i, _, name in records if name == '064' * 85))
-    assert re.search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
+    assert search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
                      r'\s+location key \(%s INODE_ITEM 0\) type FILE\n[^\n]*\n\s+name: (064){85}\n'
                      % (index, f), dump), \
         (kind, 'native dump shows no logged entry of / naming the new name at its index', index)
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
-    assert any(a <= index <= b for a, b in ranges), \
-        (kind, 'no logged index range of / holds the new name', index, ranges)
+    assert covered(dump, 256, [index]), \
+        (kind, 'no logged index range of / holds the new name', index)
 if kind == 'dirlink':
     # f is logged only to say it exists: generation 0, two links, no data,
     # and one reference to / holding f at its committed index and g at a
     # later one. The entry of / naming g, f's inode, is inside a logged
     # index range of /; f's committed index is outside every one, and the
     # log holds no entry of / there.
-    ref = re.search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+    ref = search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
                     r'\s+index (\d+) namelen 1 name: f\n\s+index (\d+) namelen 1 name: g\n', dump)
     assert ref, (kind, 'native dump shows no logged reference of f to / naming f and g')
     f, at_f, at_g = ref.group(1), int(ref.group(2)), int(ref.group(3))
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation (\d+) transid \d+ size \d+ nbytes \d+\n'
                      r'\s+block group \d+ mode 100644 links (\d+) ' % f, dump)
     assert item, (kind, 'native dump shows no logged inode item of f')
     generation, links = map(int, item.groups())
     assert (generation, links) == (0, 2), \
         (kind, 'f is not logged as an inode that exists with two links', generation, links)
-    assert not re.search(r'key \(%s EXTENT_DATA ' % f, dump), (kind, 'the log holds data of f')
-    assert re.search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
+    assert not search(r'key \(%s EXTENT_DATA ' % f, dump), (kind, 'the log holds data of f')
+    assert search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
                      r'\s+location key \(%s INODE_ITEM 0\) type FILE\n[^\n]*\n\s+name: g\n'
                      % (at_g, f), dump), \
         (kind, 'native dump shows no logged entry of / naming g at its index', at_g)
-    assert not re.search(r'key \(256 DIR_INDEX %d\)' % at_f, dump), \
+    assert not search(r'key \(256 DIR_INDEX %d\)' % at_f, dump), \
         (kind, 'the log holds an entry of / at the committed index of f', at_f)
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
-    assert any(a <= at_g <= b for a, b in ranges), \
-        (kind, 'no logged index range of / holds g', at_g, ranges)
-    assert not any(a <= at_f <= b for a, b in ranges), \
-        (kind, 'a logged index range of / holds the committed name f', at_f, ranges)
+    assert covered(dump, 256, [at_g]), \
+        (kind, 'no logged index range of / holds g', at_g)
+    assert not covered(dump, 256, [at_f]), \
+        (kind, 'a logged index range of / holds the committed name f', at_f)
 if kind == 'nbytes':
     # f is logged in full: at the generation it was committed with, older
     # than the transaction that logged it, with its 65 links and its
@@ -2010,11 +2098,11 @@ if kind == 'nbytes':
     # Its logged nbytes is neither 0 nor the 33 bytes committed: stale
     # bytes the kernel's own replay does not read. Only f was fsynced, so
     # the log holds no entry or index range of a directory.
-    ext = re.search(r'key \((\d+) INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
+    ext = search(r'key \((\d+) INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
                     r'\s+index \d+ parent 256 namelen 255 name: ', dump)
     assert ext, (kind, 'native dump shows no logged extended reference of f to /')
     f = ext.group(1)
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation (\d+) transid (\d+) size 33 nbytes (\d+)\n'
                      r'\s+block group \d+ mode 100644 links (\d+) ' % f, dump)
     assert item, (kind, 'native dump shows no logged inode item of f')
@@ -2022,12 +2110,12 @@ if kind == 'nbytes':
     assert links == 65 and 0 < generation < transid, \
         (kind, 'f is not logged as a committed inode with 65 links', generation, transid, links)
     assert nbytes not in (0, 33), (kind, 'f is logged with a counted nbytes', nbytes)
-    assert re.search(r'key \(%s EXTENT_DATA 0\) itemoff \d+ itemsize \d+\n'
+    assert search(r'key \(%s EXTENT_DATA 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation %d type 0 \(inline\)\n'
                      r'\s+inline extent data size 33 ram_bytes 33 compression 0\b'
                      % (f, transid), dump), \
         (kind, 'native dump shows no logged inline extent of the 33 rewritten bytes')
-    assert not re.search(r'key \(\d+ (DIR_ITEM|DIR_INDEX|DIR_LOG_ITEM|DIR_LOG_INDEX) ', dump), \
+    assert not search(r'key \(\d+ (DIR_ITEM|DIR_INDEX|DIR_LOG_ITEM|DIR_LOG_INDEX) ', dump), \
         (kind, 'the log holds an entry or index range of a directory')
 if kind == 'extrefexists':
     # f is logged only to say it exists: generation 0, 66 links, no data,
@@ -2035,38 +2123,35 @@ if kind == 'extrefexists':
     # so the three committed extended references are the replay's to
     # keep. The entry of d naming g, f's inode, is inside a logged index
     # range of d, and the log holds no entry or index range of /.
-    ref = re.search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+    ref = search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
                     r'\s+index \d+ namelen 1 name: f\n', dump)
     assert ref, (kind, 'native dump shows no logged reference of f to /')
     f = ref.group(1)
-    sub = re.search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+    sub = search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
                     r'\s+index \d+ namelen 1 name: d\n', dump)
     assert sub, (kind, 'native dump shows no logged reference of d to /')
     dino = sub.group(1)
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation (\d+) transid \d+ size \d+ nbytes \d+\n'
                      r'\s+block group \d+ mode 100644 links (\d+) ' % f, dump)
     assert item, (kind, 'native dump shows no logged inode item of f')
     generation, links = map(int, item.groups())
     assert (generation, links) == (0, 66), \
         (kind, 'f is not logged as an inode that exists with 66 links', generation, links)
-    assert not re.search(r'key \(\d+ INODE_EXTREF ', dump), \
+    assert not search(r'key \(\d+ INODE_EXTREF ', dump), \
         (kind, 'the log holds an extended reference')
-    assert not re.search(r'key \(%s EXTENT_DATA ' % f, dump), (kind, 'the log holds data of f')
-    at_g = re.search(r'key \(%s INODE_REF %s\) itemoff \d+ itemsize \d+\n'
+    assert not search(r'key \(%s EXTENT_DATA ' % f, dump), (kind, 'the log holds data of f')
+    at_g = search(r'key \(%s INODE_REF %s\) itemoff \d+ itemsize \d+\n'
                      r'\s+index (\d+) namelen 1 name: g\n' % (f, dino), dump)
     assert at_g, (kind, 'native dump shows no logged reference of f to d naming g')
     at_g = int(at_g.group(1))
-    assert re.search(r'key \(%s DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
+    assert search(r'key \(%s DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
                      r'\s+location key \(%s INODE_ITEM 0\) type FILE\n[^\n]*\n\s+name: g\n'
                      % (dino, at_g, f), dump), \
         (kind, 'native dump shows no logged entry of d naming g at its index', at_g)
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(%s DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n'
-        % dino, dump)]
-    assert any(a <= at_g <= b for a, b in ranges), \
-        (kind, 'no logged index range of d holds g', at_g, ranges)
-    assert not re.search(r'key \(256 (DIR_ITEM|DIR_INDEX|DIR_LOG_ITEM|DIR_LOG_INDEX) ', dump), \
+    assert covered(dump, dino, [at_g]), \
+        (kind, 'no logged index range of d holds g', at_g)
+    assert not search(r'key \(256 (DIR_ITEM|DIR_INDEX|DIR_LOG_ITEM|DIR_LOG_INDEX) ', dump), \
         (kind, 'the log holds an entry or index range of /')
 if kind == 'extrefcreated':
     # n, which the log creates, is logged only to say it exists:
@@ -2075,63 +2160,59 @@ if kind == 'extrefcreated':
     # Every one of them is an entry of / naming n, inside a logged index
     # range of /, and the log holds no other entry of / and no other
     # extended reference.
-    ref = re.search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+    ref = search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
                     r'([ \t]+index \d+ namelen 1 name: n\n'
                     r'(?:[ \t]+index \d+ namelen \d+ name: [^\n]*\n)*)', dump)
     assert ref, (kind, 'native dump shows no logged reference of n to /')
     n = ref.group(1)
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation (\d+) transid \d+ size (\d+) nbytes \d+\n'
                      r'\s+block group \d+ mode 100644 links (\d+) ' % n, dump)
     assert item, (kind, 'native dump shows no logged inode item of n')
     generation, size, links = map(int, item.groups())
     assert (generation, size, links) == (0, 0, 65), \
         (kind, 'n is not logged as an inode that exists with 65 links', generation, size, links)
-    assert not re.search(r'key \(%s EXTENT_DATA ' % n, dump), (kind, 'the log holds data of n')
-    extrefs = re.findall(r'key \(%s INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
-                         r'((?:[ \t]+index \d+ parent 256 namelen 255 name: [^\n]*\n)+)' % n, dump)
+    assert not search(r'key \(%s EXTENT_DATA ' % n, dump), (kind, 'the log holds data of n')
+    extrefs = select(r'key \(%s INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
+                         r'((?:[ \t]+index \d+ parent 256 namelen 255 name: [^\n]*\n)+)' % n, dump, 3)
     assert len(extrefs) == 3, (kind, 'n is not logged with three INODE_EXTREF items', len(extrefs))
-    assert len(re.findall(r'key \(\d+ INODE_EXTREF \d+\) itemoff ', dump)) == 3, \
+    assert count(r'key \(\d+ INODE_EXTREF \d+\) itemoff ', dump) == 3, \
         (kind, 'the log holds an extended reference of another inode')
     named = len(re.findall(r'index \d+ namelen', ref.group(2)))
     extended = sum(len(re.findall(r'index \d+ parent', e)) for e in extrefs)
     assert named + extended == 65, (kind, 'the references of n are not its 65 names', named, extended)
-    entries = [int(i) for i in re.findall(
+    entries = [int(i) for i in select(
         r'key \(256 DIR_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
-        r'\s+location key \(%s INODE_ITEM 0\) type FILE\n' % n, dump)]
-    assert len(entries) == 65 == len(re.findall(r'key \(256 DIR_INDEX \d+\) itemoff ', dump)), \
+        r'\s+location key \(%s INODE_ITEM 0\) type FILE\n' % n, dump, 65)]
+    assert len(entries) == 65 == count(r'key \(256 DIR_INDEX \d+\) itemoff ', dump), \
         (kind, 'the logged entries of / are not the 65 names of n', len(entries))
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
-    assert all(any(a <= i <= b for a, b in ranges) for i in entries), \
-        (kind, 'an entry of / naming n is outside every logged index range', ranges)
+    assert covered(dump, 256, entries), \
+        (kind, 'an entry of / naming n is outside every logged index range')
 if kind == 'createdlink':
     # n, which the log creates, is logged only to say it exists:
     # generation 0, size 0, two links and no data, and one reference to /
     # holding n and m. Each name is an entry of / naming n, inside a
     # logged index range of /, and the log holds no other entry of /.
-    ref = re.search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+    ref = search(r'key \((\d+) INODE_REF 256\) itemoff \d+ itemsize \d+\n'
                     r'\s+index (\d+) namelen 1 name: n\n\s+index (\d+) namelen 1 name: m\n', dump)
     assert ref, (kind, 'native dump shows no logged reference of n to / naming n and m')
     n, at_n, at_m = ref.group(1), int(ref.group(2)), int(ref.group(3))
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation (\d+) transid \d+ size (\d+) nbytes \d+\n'
                      r'\s+block group \d+ mode 100644 links (\d+) ' % n, dump)
     assert item, (kind, 'native dump shows no logged inode item of n')
     generation, size, links = map(int, item.groups())
     assert (generation, size, links) == (0, 0, 2), \
         (kind, 'n is not logged as an inode that exists with two links', generation, size, links)
-    assert not re.search(r'key \(%s EXTENT_DATA ' % n, dump), (kind, 'the log holds data of n')
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
+    assert not search(r'key \(%s EXTENT_DATA ' % n, dump), (kind, 'the log holds data of n')
     for at, name in ((at_n, 'n'), (at_m, 'm')):
-        assert re.search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
+        assert search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
                          r'\s+location key \(%s INODE_ITEM 0\) type FILE\n[^\n]*\n\s+name: %s\n'
                          % (at, n, name), dump), \
             (kind, 'native dump shows no logged entry of / naming %s at its index' % name, at)
-        assert any(a <= at <= b for a, b in ranges), \
-            (kind, 'no logged index range of / holds %s' % name, at, ranges)
-    assert len(re.findall(r'key \(256 DIR_INDEX \d+\) itemoff ', dump)) == 2, \
+        assert covered(dump, 256, [at]), \
+            (kind, 'no logged index range of / holds %s' % name, at)
+    assert count(r'key \(256 DIR_INDEX \d+\) itemoff ', dump) == 2, \
         (kind, 'the log holds an entry of / other than n and m')
 if kind == 'extrefremoved':
     # Committed, f has 33 bytes, one link, no INODE_REF item and one
@@ -2139,125 +2220,106 @@ if kind == 'extrefremoved':
     # named by an entry of / at that record's index. The log does not
     # hold f or any entry naming it, holds no extended reference, and
     # holds an index range of / covering that index with no entry there.
-    import subprocess
-    tree = subprocess.run(['btrfs', 'inspect-internal', 'dump-tree', '-t', '5', sys.argv[3]],
-                          check=True, capture_output=True, text=True).stdout
-    ext = re.findall(r'key \((\d+) INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
-                     r'((?:[ \t]+index \d+ parent \d+ namelen \d+ name: [^\n]*\n)+)', tree)
+    ext = select(r'key \((\d+) INODE_EXTREF \d+\) itemoff \d+ itemsize \d+\n'
+                     r'((?:[ \t]+index \d+ parent \d+ namelen \d+ name: [^\n]*\n)+)', tree, 1)
     assert len(ext) == 1, (kind, 'the committed trees do not hold one extended reference', len(ext))
     f, records = ext[0]
     named = re.findall(r'index (\d+) parent (\d+) namelen \d+ name: ([^\n]*)\n', records)
     assert len(named) == 1 and named[0][1:] == ('256', '063' * 85), \
         (kind, 'the extended reference of f is not one record of its last name in /', named)
     at = int(named[0][0])
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation \d+ transid \d+ size (\d+) nbytes \d+\n'
                      r'\s+block group \d+ mode 100644 links (\d+) ' % f, tree)
     assert item and item.groups() == ('33', '1'), \
         (kind, 'f is not committed with 33 bytes and one link', item and item.groups())
-    assert not re.search(r'key \(%s INODE_REF ' % f, tree), (kind, 'f is committed with an INODE_REF item')
-    assert re.search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
+    assert not search(r'key \(%s INODE_REF ' % f, tree), (kind, 'f is committed with an INODE_REF item')
+    assert search(r'key \(256 DIR_INDEX %d\) itemoff \d+ itemsize \d+\n'
                      r'\s+location key \(%s INODE_ITEM 0\) type FILE\n' % (at, f), tree), \
         (kind, 'no committed entry of / names f at the index of its extended reference', at)
-    assert not re.search(r'\bkey \(%s ' % f, dump), (kind, 'the log holds f or an entry naming it')
-    assert not re.search(r'key \(\d+ INODE_EXTREF ', dump), (kind, 'the log holds an extended reference')
-    assert not re.search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
+    assert not search(r'\bkey \(%s ' % f, dump), (kind, 'the log holds f or an entry naming it')
+    assert not search(r'key \(\d+ INODE_EXTREF ', dump), (kind, 'the log holds an extended reference')
+    assert not search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
         (kind, 'the log holds an entry of / at the removed index', at)
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
-    assert any(a <= at <= b for a, b in ranges), \
-        (kind, 'no logged index range of / holds the removed index', at, ranges)
+    assert covered(dump, 256, [at]), \
+        (kind, 'no logged index range of / holds the removed index', at)
 if kind == 'rmdir':
     # Committed, / names one directory, e, empty with one link. The log
     # does not hold e or any entry naming it, and holds an index range of
     # / covering e's index with no entry there.
-    import subprocess
-    tree = subprocess.run(['btrfs', 'inspect-internal', 'dump-tree', '-t', '5', sys.argv[3]],
-                          check=True, capture_output=True, text=True).stdout
-    named = re.findall(r'key \(256 DIR_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
-                       r'\s+location key \((\d+) INODE_ITEM 0\) type DIR\n[^\n]*\n\s+name: e\n', tree)
+    named = select(r'key \(256 DIR_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
+                       r'\s+location key \((\d+) INODE_ITEM 0\) type DIR\n[^\n]*\n\s+name: e\n', tree, 1)
     assert len(named) == 1, (kind, 'the committed / does not name one directory e', named)
     at, e = int(named[0][0]), named[0][1]
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation \d+ transid \d+ size (\d+) nbytes \d+\n'
                      r'\s+block group \d+ mode 40\d+ links (\d+) ' % e, tree)
     assert item and item.groups() == ('0', '1'), \
         (kind, 'e is not committed as an empty directory with one link', item and item.groups())
-    assert not re.search(r'\bkey \(%s ' % e, dump), (kind, 'the log holds e or an item of it')
-    assert not re.search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
+    assert not search(r'\bkey \(%s ' % e, dump), (kind, 'the log holds e or an item of it')
+    assert not search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
         (kind, 'the log holds an entry of / at the removed index', at)
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
-    assert any(a <= at <= b for a, b in ranges), \
-        (kind, 'no logged index range of / holds the removed index', at, ranges)
+    assert covered(dump, 256, [at]), \
+        (kind, 'no logged index range of / holds the removed index', at)
 if kind == 'linkremoved':
     # Committed, / names one regular file twice, f and g, with two links
     # and both names in one INODE_REF. The log does not hold that inode or
     # any entry naming it, and holds an index range of / covering g's
     # index with no entry there.
-    import subprocess
-    tree = subprocess.run(['btrfs', 'inspect-internal', 'dump-tree', '-t', '5', sys.argv[3]],
-                          check=True, capture_output=True, text=True).stdout
-    named = {n: (int(i), o) for i, o, n in re.findall(
-        r'key \(256 DIR_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
-        r'\s+location key \((\d+) INODE_ITEM 0\) type FILE\n[^\n]*\n\s+name: ([fg])\n', tree)}
+    entry = (r'key \(256 DIR_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
+             r'\s+location key \((\d+) INODE_ITEM 0\) type FILE\n[^\n]*\n\s+name: ([fg])\n')
+    named = {n: (int(i), o) for i, o, n in (m.groups() for m in matches(entry, tree))}
     assert set(named) == {'f', 'g'} and named['f'][1] == named['g'][1], \
         (kind, 'the committed / does not name one file as f and g', named)
     at, f = named['g'][0], named['f'][1]
-    item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+    item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                      r'\s+generation \d+ transid \d+ size \d+ nbytes \d+\n'
                      r'\s+block group \d+ mode 100\d+ links (\d+) ' % f, tree)
     assert item and item.group(1) == '2', \
         (kind, 'f is not committed with two links', item and item.group(1))
-    refs = re.findall(r'key \(%s INODE_REF 256\) itemoff \d+ itemsize \d+\n'
-                      r'((?:\s+index \d+ namelen \d+ name: \S+\n)+)' % f, tree)
+    refs = select(r'key \(%s INODE_REF 256\) itemoff \d+ itemsize \d+\n'
+                      r'((?:\s+index \d+ namelen \d+ name: \S+\n)+)' % f, tree, 1)
     assert len(refs) == 1 and sorted(re.findall(r'name: (\S+)', refs[0])) == ['f', 'g'], \
         (kind, 'f is not committed with one INODE_REF holding f and g', refs)
-    assert not re.search(r'\bkey \(%s ' % f, dump), (kind, 'the log holds f or an item of it')
-    assert not re.search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
+    assert not search(r'\bkey \(%s ' % f, dump), (kind, 'the log holds f or an item of it')
+    assert not search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
         (kind, 'the log holds an entry of / at the removed index', at)
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
-    assert any(a <= at <= b for a, b in ranges), \
-        (kind, 'no logged index range of / holds the removed index', at, ranges)
+    assert covered(dump, 256, [at]), \
+        (kind, 'no logged index range of / holds the removed index', at)
 if kind == 'nodesremoved':
     # Committed, / names l, c, b, p and s, each by an entry typed as its
     # inode is, and each inode holds one link. The log holds none of these
     # inodes and no entry naming them, and holds index ranges of /
     # covering each of their indexes with no entry there.
-    import subprocess
-    tree = subprocess.run(['btrfs', 'inspect-internal', 'dump-tree', '-t', '5', sys.argv[3]],
-                          check=True, capture_output=True, text=True).stdout
-    ranges = [(int(a), int(b)) for a, b in re.findall(
-        r'key \(256 DIR_LOG_INDEX (\d+)\) itemoff \d+ itemsize \d+\n\s+dir log end (\d+)\n', dump)]
     for name, ftype, mode in (('l', 'SYMLINK', '120'), ('c', 'CHRDEV', '20'), ('b', 'BLKDEV', '60'),
                               ('p', 'FIFO', '10'), ('s', 'SOCK', '140')):
-        named = re.findall(r'key \(256 DIR_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
+        named = select(r'key \(256 DIR_INDEX (\d+)\) itemoff \d+ itemsize \d+\n'
                            r'\s+location key \((\d+) INODE_ITEM 0\) type %s\n[^\n]*\n\s+name: %s\n'
-                           % (ftype, name), tree)
+                           % (ftype, name), tree, 1)
         assert len(named) == 1, (kind, 'the committed / does not name one', ftype, name, named)
         at, ino = int(named[0][0]), named[0][1]
-        item = re.search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
+        item = search(r'key \(%s INODE_ITEM 0\) itemoff \d+ itemsize \d+\n'
                          r'\s+generation \d+ transid \d+ size \d+ nbytes \d+\n'
                          r'\s+block group \d+ mode %s\d{3} links (\d+) ' % (ino, mode), tree)
         assert item and item.group(1) == '1', \
             (kind, name, 'is not committed with one link', item and item.group(1))
-        assert not re.search(r'\bkey \(%s ' % ino, dump), (kind, 'the log holds an item of', name)
-        assert not re.search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
+        assert not search(r'\bkey \(%s ' % ino, dump), (kind, 'the log holds an item of', name)
+        assert not search(r'key \(256 DIR_INDEX %d\) ' % at, dump), \
             (kind, 'the log holds an entry of / at the removed index of', name, at)
-        assert any(a <= at <= b for a, b in ranges), \
-            (kind, 'no logged index range of / holds the removed index of', name, at, ranges)
+        assert covered(dump, 256, [at]), \
+            (kind, 'no logged index range of / holds the removed index of', name, at)
 if kind == 'compressedinline':
     # The native tool must print a compressed inline extent: nonzero
     # compression on the inline line itself, stored smaller than its bytes.
-    inline = [(int(n), int(r)) for n, r in re.findall(
-        r'inline extent data size (\d+) ram_bytes (\d+) compression [1-3]\b', dump)]
-    assert any(n < r for n, r in inline), (kind, 'native dump shows no compressed inline extent', inline)
+    inline = (m.groups() for m in matches(
+        r'inline extent data size (\d+) ram_bytes (\d+) compression [1-3]\b', dump))
+    assert any(int(n) < int(r) for n, r in inline), (kind, 'native dump shows no compressed inline extent')
 if kind == 'compressedcut':
     # The logged write is its own uncompressed sector at 32768.
-    logged = re.search(r'EXTENT_DATA 32768\)[\s\S]*?extent compression (\d+)', dump)
+    logged = search(r'EXTENT_DATA 32768\)[\s\S]*?extent compression (\d+)', dump)
     assert logged and logged.group(1) == '0', (kind, 'native dump shows no plain logged sector at 32768')
 PY2
+    rm -f "$committed_dump"
     if [ "$kind" = compressedcut ]; then
         # The committed file is one compressed extent, read from the
         # native dump of the committed subvolume tree, not ours.
