@@ -85,7 +85,7 @@ fn top_level(image: &ScratchImage) -> Vec<(u64, Vec<u8>)> {
 #[test]
 fn every_change_through_a_subvolume_stays_in_it() {
     type Change = fn(&mut Filesystem, u64) -> fs_btrfs::Result<()>;
-    let changes: [(&str, Change); 26] = [
+    let changes: [(&str, Change); 29] = [
         ("write at the edge", |s, f| {
             s.write(f, 9 * SECTOR, &bytes(9, 2)).map(drop)
         }),
@@ -166,6 +166,17 @@ fn every_change_through_a_subvolume_stays_in_it() {
             s.set_mode(f, 0o600)?;
             s.set_owner(f, Some(1), None)?;
             s.defragment(f).map(drop)
+        }),
+        ("deduplicate", |s, f| {
+            let to = s.create(256, b"c", 0o644, 0, 0)?;
+            s.write(to, 0, &bytes(1, 10))?;
+            s.dedupe_range(f, 0, to, 0, 10 * SECTOR).map(drop)
+        }),
+        ("snapshot", |s, _| {
+            s.create_snapshot(5, 256, b"again", false).map(drop)
+        }),
+        ("delete a subvolume", |s, _| {
+            s.delete_subvolume(256, b"snap")
         }),
     ];
     let mut wrong = Vec::new();
