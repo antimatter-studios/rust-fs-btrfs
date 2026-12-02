@@ -5754,7 +5754,12 @@ fn neighbouring_growing_crossing_writes_match_the_kernel() {
 fn growing_crossing_kernel_cases<const COUNT: usize>(
     cases: [(&str, u64, u64, usize, bool); COUNT],
 ) {
-    let controlled = |name| matches!(name, "whole-regular-over-hole" | "own-sector-over-hole");
+    let controlled = |name| {
+        matches!(
+            name,
+            "whole-regular-over-hole" | "own-sector-over-hole" | "own-through-over-hole"
+        )
+    };
     let mut script = String::from(
         r#"writeback_from_old_end() {
 python3 - "$@" <<'PY'
