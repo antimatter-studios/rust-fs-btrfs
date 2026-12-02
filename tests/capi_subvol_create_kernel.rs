@@ -34,7 +34,8 @@ fn subvolumes_created_through_the_abi_are_ones_the_kernel_lists_and_uses() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create the scratch directory");
     let image = dir.join("btrfs-subvol.img");
-    std::fs::copy(fixture("btrfs-subvol.img"), &image).expect("copy the fixture");
+    fs_btrfs_test_support::copy_sparse(fixture("btrfs-subvol.img"), &image)
+        .expect("copy the fixture");
     let img = image.to_str().expect("a UTF-8 scratch path").to_string();
 
     let (made, in_top) = {

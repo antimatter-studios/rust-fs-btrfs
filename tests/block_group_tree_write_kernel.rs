@@ -54,7 +54,8 @@ fn check_groups(image: &Path) {
 fn create_overwrite_and_unlink_on_a_block_group_tree_are_clean_and_read_by_the_kernel() {
     let scratch = Scratch::new("block-group-tree-write");
     let image = scratch.image();
-    std::fs::copy(fixture("features/btrfs-bgt.img"), &image).expect("copy the kernel fixture");
+    fs_btrfs_test_support::copy_sparse(fixture("features/btrfs-bgt.img"), &image)
+        .expect("copy the kernel fixture");
     let img = image.to_string_lossy();
     guest_kernel_write_ok(
         &img,

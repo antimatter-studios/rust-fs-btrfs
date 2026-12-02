@@ -196,7 +196,8 @@ fn a_read_write_mount_is_refused_naming_fs_verity() {
     let dir = std::path::PathBuf::from(temp_path!("verity-rw"));
     std::fs::create_dir_all(&dir).unwrap();
     let copy = dir.join("img");
-    std::fs::copy(fixture("features/btrfs-verity.img"), &copy).expect("copy the fixture");
+    fs_btrfs_test_support::copy_sparse(fixture("features/btrfs-verity.img"), &copy)
+        .expect("copy the fixture");
     let rw = FileDevice::open_rw(&copy).expect("open the copy for writing");
     let mut fs = Filesystem::mount_rw(Arc::new(rw) as Arc<dyn BlockDevice>)
         .expect("a verity volume mounts read-write");
