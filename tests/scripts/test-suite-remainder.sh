@@ -13,8 +13,20 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
 [ -x scripts/test-rest.sh ] || { echo "FAIL  scripts/test-rest.sh is missing or not executable"; exit 1; }
 
-# The listing: the real one, as `cargo test --test main -- --list` prints it.
-scripts/test.sh --locked --profile test --test main -- --list 2>/dev/null | grep ': test$' | sort > "$T/list" || true
+# The listing, in the shape `cargo test --test main -- --list` prints it, read from the
+# sources: `suite::<file>::<fn>: test` for each #[test] of each tests/*.rs that main.rs
+# runs. It is not made by `--list`, which compiles the whole integration program: inside
+# the shell tests, under their 900 s bound, that was stopped on a slow runner (run
+# 46888319286). The guard judges modules and names, which the sources hold.
+for f in tests/*.rs; do
+    m=$(basename "$f" .rs)
+    case "$m" in main | fuzz_decoders) continue ;; esac
+    awk -v m="$m" '
+        /^[[:space:]]*#\[test\]/ { want = 1; next }
+        want && match($0, /fn [A-Za-z0-9_]+/) { print "suite::" m "::" substr($0, RSTART + 3, RLENGTH - 3) ": test"; want = 0 }
+        want && !/^[[:space:]]*(#\[|\/\/)/ && !/^[[:space:]]*$/ { want = 0 }
+    ' "$f"
+done | sort > "$T/list"
 check "the listing of the main test program is not empty" '[ -s "$T/list" ]'
 sed 's/: test$//' "$T/list" > "$T/names"
 
