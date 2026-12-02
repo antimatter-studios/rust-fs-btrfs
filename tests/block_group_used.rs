@@ -136,7 +136,7 @@ fn tree_blocks(image: &Path) -> Vec<u64> {
 /// A 2 GiB volume the kernel made and filled in the harness guest, as the
 /// header describes: mixed groups, two full balances, and every other one
 /// of the 128 lowest files deleted.
-fn kernel_volume(image: &Path) {
+fn kernel_volume(image: &Path, ordered_file_limit: usize) {
     std::fs::File::create(image)
         .and_then(|f| f.set_len(2 << 30))
         .unwrap();
@@ -153,15 +153,15 @@ fn kernel_volume(image: &Path) {
     guest_kernel_write_ok(
         &image.to_string_lossy(),
         "several groups of files",
-        "btrfs balance start --full-balance \"$MNT\" >/dev/null\n\
+        &format!("btrfs balance start --full-balance \"$MNT\" >/dev/null\n\
          for f in $(seq 0 399); do head -c 1048576 /dev/zero > \"$MNT/f$f\"; done\n\
          sync\n\
          btrfs balance start --full-balance \"$MNT\" >/dev/null\n\
          for f in $(seq 0 399); do\n\
-           at=$(filefrag -v \"$MNT/f$f\" | awk '$1 == \"0:\" {sub(/\\.\\./, \"\", $4); print $4}')\n\
+           at=$(filefrag -v \"$MNT/f$f\" | awk '$1 == \"0:\" {{sub(/\\.\\./, \"\", $4); print $4}}')\n\
            echo \"$at f$f\"\n\
-         done | sort -n | awk 'NR <= 128 && NR % 2 == 1' | while read -r _ f; do rm \"$MNT/$f\"; done\n\
-         sync",
+         done | sort -n | awk 'NR <= {ordered_file_limit} && NR % 2 == 1' | while read -r _ f; do rm \"$MNT/$f\"; done\n\
+         sync"),
     );
 }
 
@@ -291,22 +291,21 @@ fn commit_across_groups(image: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// How many volumes the kernel is asked for before a layout miss fails
-/// the test (#343). About one volume in thirty holds no qualifying block,
-/// every move that crosses groups landing its extent item in a full
-/// extent-tree leaf (#342), so three misses in a row is a layout this
-/// test cannot use, or a driver that no longer moves anything.
-const ATTEMPTS: usize = 3;
+/// Vary the number of holes across attempts. Rebuilding the same hole
+/// pattern can repeatedly split the free-space records across leaves.
+const ORDERED_FILE_LIMITS: [usize; 3] = [128, 48, 16];
+const ATTEMPTS: usize = ORDERED_FILE_LIMITS.len();
 
 #[test]
 fn a_transaction_across_block_groups_keeps_each_groups_used_count_true() {
     let dir = PathBuf::from(temp_path!("bg-used"));
     let mut misses = Vec::new();
-    for attempt in 1..=ATTEMPTS {
+    for (index, limit) in ORDERED_FILE_LIMITS.into_iter().enumerate() {
+        let attempt = index + 1;
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");
-        kernel_volume(&image);
+        kernel_volume(&image, limit);
         match commit_across_groups(&image) {
             Ok(()) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -314,7 +313,8 @@ fn a_transaction_across_block_groups_keeps_each_groups_used_count_true() {
             }
             Err(layout) => {
                 println!(
-                    "[bg-used] volume {attempt} of {ATTEMPTS} holds no qualifying block: {layout}"
+                    "[bg-used] volume {attempt} of {ATTEMPTS} with {} holes holds no qualifying block: {layout}",
+                    limit / 2
                 );
                 misses.push(format!("volume {attempt}: {layout}"));
             }
