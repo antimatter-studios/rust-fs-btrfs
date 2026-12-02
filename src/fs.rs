@@ -898,7 +898,8 @@ impl Filesystem {
 
     /// The same devices opened again, for the generation a commit just
     /// wrote: the trees this mount holds are the previous one's. What the
-    /// mount was set to do, its compression, carries over.
+    /// mount was set to do, its compression, carries over, and so does the
+    /// subvolume it writes: a change made in two commits makes both there.
     pub(crate) fn remount_rw(&self) -> Result<Self> {
         let mut fs = if !self.writable_pool.is_empty() {
             Self::mount_pool_rw(
@@ -912,6 +913,12 @@ impl Filesystem {
             let device = self.writable.as_ref().ok_or(Error::ReadOnly)?;
             Self::mount_rw(Arc::clone(device))?
         };
+        if let Some(held) = &self.subvolume_writes {
+            fs = fs.reroot(fs.tree_root(held.id)?)?;
+            fs.writable = Some(Arc::clone(&held.writable));
+            fs.writable_pool = held.writable_pool.clone();
+            fs.subvolume_writes = Some(held.clone());
+        }
         fs.compression = self.compression;
         fs.leaving = self.leaving;
         Ok(fs)
