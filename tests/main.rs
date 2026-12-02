@@ -4,6 +4,8 @@
 mod cli_support;
 #[path = "common/fixture_magic.rs"]
 mod fixture_magic;
+#[path = "common/saves.rs"]
+mod saves;
 #[path = "common/unsynced.rs"]
 mod unsynced;
 

@@ -8,6 +8,7 @@
 //! has nothing to do with the cause. So these tests make sure the blocks have
 //! been reused, then try each write.
 
+use crate::saves::Saves;
 use crate::unsynced::UnsyncedFile;
 use fs_btrfs::balance::Balance;
 use fs_btrfs::capi::*;
@@ -262,6 +263,7 @@ fn a_stale_handle_opened_again_writes() {
 
 #[test]
 fn the_c_abi_refuses_a_stale_handle_with_estale() {
+    let _saves = Saves::counted(4);
     let scratch = Scratch::new("capi");
     let image = scratch.volume("fs.img");
     let Stale { fs, sub, disk, .. } = stale_handle(&image);
@@ -332,6 +334,7 @@ fn the_c_abi_refuses_a_stale_handle_with_estale() {
 
 #[test]
 fn the_c_abi_refuses_a_stale_handle_before_it_resolves_a_path() {
+    let _saves = Saves::counted(2);
     let scratch = Scratch::new("capi-paths");
     let image = scratch.volume("fs.img");
     let Stale { fs, sub, .. } = stale_handle(&image);

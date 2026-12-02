@@ -10,6 +10,7 @@
 //!
 //! No fixture, no VM: the unit tier.
 
+use crate::saves::Saves;
 use crate::unsynced::UnsyncedFile;
 use fs_btrfs::balance::profile_bits;
 use fs_btrfs::capi::*;
@@ -212,6 +213,7 @@ fn a_group_already_in_the_profile_stays_and_nothing_is_written() {
 
 #[test]
 fn data_is_relocated_and_converted_there_and_back_with_a_count_of_the_groups() {
+    let _saves = Saves::counted(18);
     let scratch = Scratch::new("capi-balance-convert");
     let image = scratch.image();
     let groups = profiles(&image, bg::DATA).len() as i64;

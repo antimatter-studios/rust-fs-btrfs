@@ -15,6 +15,7 @@
 // deprecation release (`layers::BtrfsVolume` replaces them).
 #![allow(deprecated)]
 
+use crate::saves::Saves;
 use crate::unsynced::UnsyncedFile;
 use fs_btrfs::capi::*;
 use fs_btrfs::{mkfs, Filesystem};
@@ -162,6 +163,7 @@ fn read_all(fs: *mut fs_btrfs_fs, path: &str) -> Vec<u8> {
 /// second defragment finds nothing to do and writes nothing.
 #[test]
 fn defragment_rewrites_the_file_as_the_library_does() {
+    let _saves = Saves::counted(2);
     let scratch = Scratch::new("default");
     let image = scratch.image();
     let twin = scratch.twin();
@@ -216,6 +218,7 @@ fn defragment_rewrites_the_file_as_the_library_does() {
 /// library's `defragment_to` does, and a NULL report is allowed.
 #[test]
 fn a_target_bounds_each_run_as_defragment_to_does() {
+    let _saves = Saves::counted(4);
     let scratch = Scratch::new("target");
     let image = scratch.image();
     let twin = scratch.twin();

@@ -6,6 +6,7 @@
 //! C ABI has no entry that creates a subvolume. Every change after that,
 //! and every check of what it left, goes through the C ABI alone.
 
+use crate::saves::Saves;
 use crate::unsynced::UnsyncedFile;
 use fs_btrfs::capi::*;
 use fs_btrfs::{mkfs, Filesystem};
@@ -129,6 +130,7 @@ fn exists(fs: *mut fs_btrfs_fs, path: &str) -> bool {
 
 #[test]
 fn namespace_changes_and_truncate_through_the_abi_stay_inside_the_subvolume() {
+    let _saves = Saves::counted(16);
     let image = Scratch::new("scope");
     let top = unsafe { fs_btrfs_mount_rw(image.c_path().as_ptr()) };
     assert!(!top.is_null(), "mount rw: {}", last_error());

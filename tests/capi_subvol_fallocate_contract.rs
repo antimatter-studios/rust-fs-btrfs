@@ -1,5 +1,6 @@
 //! Range changes through a selected subvolume's C ABI handle (#735).
 
+use crate::saves::Saves;
 use crate::unsynced::UnsyncedFile;
 use fs_btrfs::capi::*;
 use fs_btrfs::{mkfs, Filesystem};
@@ -122,6 +123,7 @@ fn range(handle: &Handle, mode: u32, offset: u64, length: u64) -> i32 {
 
 #[test]
 fn preallocation_keeps_the_selected_subvolume_across_commits_and_errors() {
+    let _saves = Saves::counted(6);
     let image = Scratch::new("preallocate");
     let mut expected = vec![b's'; 4 * SECTOR as usize];
     {
@@ -157,6 +159,7 @@ fn preallocation_keeps_the_selected_subvolume_across_commits_and_errors() {
 
 #[test]
 fn punching_keeps_the_selected_subvolume_across_whole_and_partial_sectors() {
+    let _saves = Saves::counted(6);
     let image = Scratch::new("punch");
     let mut expected = vec![b's'; 4 * SECTOR as usize];
     {
