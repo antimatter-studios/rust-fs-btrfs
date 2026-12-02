@@ -529,7 +529,7 @@ jobs:
       # whole-suite log, plus a total for each tier that runs on its own.
       # A suite missing from the log counts as zero.
       - name: Every suite executed its tests
-        run: bash scripts/test-suite-floors.sh tmp/logs/suite.log
+        run: bash scripts/test-suite-floors.sh tmp/logs/oracle.log tmp/logs/kernel.log tmp/logs/suite.log
       # Each of these is what that tier executed on a green `chore test`
       # of this branch, exactly. A tier runs on its own in some job here
       # and inside the whole-suite run in others, so it needs a total of
@@ -543,7 +543,7 @@ jobs:
           bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored unit 323
           bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored oracle 30
           bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored kernel 8
-          bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored suite 503
+          bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored suite 811
       # The shell tests are counted by their own `ok` lines rather than
       # by libtest's summary, but the failure is identical in shape:
       # `tests/scripts/*.sh` matching fewer files, or a script that
