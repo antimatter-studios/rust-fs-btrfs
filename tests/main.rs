@@ -4,6 +4,8 @@
 mod cli_support;
 #[path = "common/fixture_magic.rs"]
 mod fixture_magic;
+#[path = "common/unsynced.rs"]
+mod unsynced;
 
 // Retain source paths used by the test-contract and fixture guards.
 #[path = "."]

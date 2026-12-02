@@ -884,9 +884,14 @@ tasks:
     # the task that provides them, rather than letting several hundred
     # tests each fail on the same missing image.
     #
-    # test:oracle and test:kernel run before the whole suite, which runs
-    # those tests again: the price (a minute) of their evidence being in
-    # every log, and of `test` staying plainly "everything".
+    # test:oracle and test:kernel run before the whole suite. The suite tier
+    # skips exactly the modules those two tiers run (scripts/test-rest.sh),
+    # and only after their logs show an ok line for every test they list:
+    # run again, they cost a kernel tier's worth of time (55 minutes on a busy
+    # homelab disk, run 46815467063), for the same tests in the same profile.
+    # `chore test:vm`, the suite run alone and anything else that is not this
+    # task still run everything. The per-suite floors count the three logs
+    # together (scripts/test-suite-floors.sh), so no floor goes down.
     cmds:
       - task: test:unit
       - scripts/tools.sh --check
@@ -906,7 +911,7 @@ tasks:
       # suite in #668 measured 1891 / 104526 in the complete guest run
       # (989 passing cases, 2026-10-26). That includes the guest wrapper;
       # 2500 / 140000 gives about 30% beyond it for the native tier (#689).
-      - 'scripts/disk-watch.sh suite ../rust-fs-core/scripts/tier.sh "test:native (whole suite, test profile)" suite 3300 195000 -- scripts/test.sh --locked --profile test'
+      - 'scripts/disk-watch.sh suite ../rust-fs-core/scripts/tier.sh "test:native (whole suite, test profile)" suite 3300 195000 -- env TEST_REST_AFTER_TIERS=1 scripts/test-rest.sh'
       - task: test:scripts
       # The command-line tools, built and staged from this checkout, then
       # tested as installed. A separate invocation because test:cli reads

@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs::mkfs;
 use fs_btrfs::subvol::FS_TREE_OBJECTID;
@@ -57,9 +58,19 @@ fn pattern(len: usize, seed: u8) -> Vec<u8> {
 struct Scratch {
     dir: PathBuf,
     image: PathBuf,
+    /// Set for the tests that make about a thousand commits and ask nothing
+    /// about when each reached the disk (see [`Scratch::mount`]).
+    unsynced: bool,
 }
 
 impl Scratch {
+    /// The syncs of this scratch volume's mounts are counted and answered with
+    /// nothing; the volume is flushed once when the last handle goes.
+    fn unsynced(mut self) -> Self {
+        self.unsynced = true;
+        self
+    }
+
     fn new(tag: &str) -> Self {
         let scratch = Self::empty(tag, 256 << 20);
         let dev = FileDevice::open_rw(&scratch.image).expect("open rw");
@@ -97,12 +108,26 @@ impl Scratch {
         std::fs::File::create(&image)
             .and_then(|f| f.set_len(len))
             .expect("create the image");
-        Self { dir, image }
+        Self {
+            dir,
+            image,
+            unsynced: false,
+        }
     }
 
     fn mount(&self) -> Filesystem {
-        let dev = Arc::new(FileDevice::open_rw(&self.image).expect("open rw"));
-        Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount rw")
+        // An `unsynced` scratch (the tests that make about a thousand commits,
+        // each 60-150 s of fsync on a slow disk) is mounted through a device that
+        // counts the driver's flush requests, fails a write no flush request
+        // follows, and flushes for real once, when the last handle is dropped:
+        // before the checker or the kernel reads the image, because every
+        // mount here is dropped first. The others sync for real.
+        let dev: Arc<dyn BlockDevice> = if self.unsynced {
+            Arc::new(UnsyncedFile::open_rw(&self.image))
+        } else {
+            Arc::new(FileDevice::open_rw(&self.image).expect("open rw"))
+        };
+        Filesystem::mount_rw(dev).expect("mount rw")
     }
 
     fn mount_ro(&self) -> Filesystem {
@@ -476,7 +501,7 @@ fn scribble(tree: &str, files: &BTreeMap<String, Vec<u8>>) -> (String, BTreeMap<
 /// snapshot of that snapshot does the same to blocks another tree owns.
 #[test]
 fn a_tall_subvolume_is_snapshotted() {
-    let scratch = Scratch::new("subvolume");
+    let scratch = Scratch::new("subvolume").unsynced();
     let contents = files();
     let tall = {
         let mut fs = scratch.mount();
@@ -601,7 +626,7 @@ btrfs subvolume sync . >/dev/null && echo synced
 /// own entry.
 #[test]
 fn a_tall_top_level_is_snapshotted() {
-    let scratch = Scratch::new("top");
+    let scratch = Scratch::new("top").unsynced();
     let contents = files();
     fill(&mut scratch.mount(), &contents);
     assert_btrfs_check_clean(&scratch.image, "with the top level filled");
@@ -679,7 +704,7 @@ btrfs subvolume sync . >/dev/null && echo synced
 /// what it held.
 #[test]
 fn a_write_here_into_a_tall_source_leaves_its_snapshot_alone() {
-    let scratch = Scratch::new("write-here");
+    let scratch = Scratch::new("write-here").unsynced();
     let contents = files();
     let (tall, snap) = {
         let mut fs = scratch.mount();
@@ -963,7 +988,7 @@ const KEYED_SNAPSHOTS: usize = 30;
 /// the kernel has grown it.
 #[test]
 fn a_child_block_gains_keyed_references_past_what_stays_inline() {
-    let scratch = Scratch::small_nodes("keyed-block");
+    let scratch = Scratch::small_nodes("keyed-block").unsynced();
     // Enough trees that the root tree is taller than a leaf, in one commit.
     let mut script = String::from("cd \"$MNT\"\nbtrfs subvolume create sub >/dev/null\n");
     for i in 0..40 {
@@ -1354,7 +1379,7 @@ fn overwrite(
 /// leaves must be the one the kernel left. Then every kind of change, each
 /// judged by `btrfs check`, and the kernel reads, writes and deletes.
 fn write_into_a_tall_snapshot(tag: &str, kernel_snapshot: bool) {
-    let scratch = Scratch::new(tag);
+    let scratch = Scratch::new(tag).unsynced();
     let contents = files();
     let tall = {
         let mut fs = scratch.mount();

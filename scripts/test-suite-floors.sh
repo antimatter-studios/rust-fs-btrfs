@@ -4,7 +4,8 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 FLOORS="$REPO/.github/test-floors.txt"
-LOG="${1:?usage: test-suite-floors.sh LOG}"
+[ "$#" -ge 1 ] || { echo "usage: test-suite-floors.sh LOG..." >&2; exit 2; }
+LOGS=("$@")
 
 awk '
     NR == FNR {
@@ -42,4 +43,4 @@ awk '
         if (failed) exit 1
         printf "suite: %d suites met their floors\n", checked
     }
-' "$FLOORS" "$LOG"
+' "$FLOORS" "${LOGS[@]}"

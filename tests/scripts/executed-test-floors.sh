@@ -59,7 +59,7 @@ else
     fail "tests/main.rs and the integration suite files differ"
 fi
 
-grep -qF 'scripts/test-suite-floors.sh tmp/logs/suite.log' "$REPO/.github/workflows/ci.yml" \
+grep -qF 'scripts/test-suite-floors.sh tmp/logs/oracle.log tmp/logs/kernel.log tmp/logs/suite.log' "$REPO/.github/workflows/ci.yml" \
     && ok "ci.yml checks each suite's execution floor" \
     || fail "nothing in ci.yml checks the whole-suite log against the floors"
 
