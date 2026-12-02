@@ -127,6 +127,9 @@ if [[ -z "$modules" ]]; then
     echo "test.sh: $LIST names no test file" >&2
     exit 1
 fi
+# The original tier filters can exclude tests from both passes. Record which
+# main tests they select before adding either pass's filters.
+listing_args=("${quiet[@]}")
 while IFS= read -r module; do
     if [[ ! "$module" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
         echo "test.sh: $LIST: '$module' is not the bare name of a test file" >&2
@@ -135,6 +138,13 @@ while IFS= read -r module; do
     first+=(--skip "suite::$module::")
     quiet+=("suite::$module::")
 done <<<"$modules"
+if [[ -z "${TEST_SH_DRY:-}" ]]; then
+    if ! listing=$(cargo_test "${listing_args[@]}" --list 2>&1); then
+        printf '%s\n' "$listing" >&2
+        exit 1
+    fi
+    python3 "$REPO/scripts/test-outcomes.py" expect-main <<<"$listing"
+fi
 cargo_test "${first[@]}"
 WRAP=tests/nosync/run.sh
 [[ -n "${TEST_SH_DRY:-}" ]] || WRAP="$REPO/$WRAP"
