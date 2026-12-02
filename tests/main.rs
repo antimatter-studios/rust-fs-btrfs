@@ -187,6 +187,7 @@ mod suite {
     mod tree_write_oracle;
     mod trim_oracle;
     mod truncate_kernel;
+    mod used_count;
     mod verity_oracle;
     mod verity_write_kernel;
     mod write_oracle;

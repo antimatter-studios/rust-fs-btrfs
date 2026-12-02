@@ -340,6 +340,8 @@ tree_write_oracle         6
 trim_oracle               3
 # Six executed (2 passed, 4 failed) in full CI run 38624143978 at a2dc3b6;
 # the descriptor-header correction keeps all six oracle cases unchanged.
+# One extent given up through several items, counted once; no tools.
+used_count                2
 verity_oracle             6
 verity_write_kernel       1
 write_oracle              3
