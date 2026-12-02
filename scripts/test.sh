@@ -119,10 +119,22 @@ if [[ "${FS_BTRFS_TEST_NOSYNC:-}" != 1 || "$split" = 0 || -n "$value" || "$(unam
     cargo_test "$@"
     exit
 fi
+# A step with no filter would run every test, those that prove saves too, so a list with
+# no name in it is refused, and so is a line that is no name. Nothing has run yet.
+LIST="$REPO/tests/nosync/modules.txt"
+modules="$(awk '{ gsub(/\r/, ""); sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != ""' "$LIST")"
+if [[ -z "$modules" ]]; then
+    echo "test.sh: $LIST names no test file" >&2
+    exit 1
+fi
 while IFS= read -r module; do
+    if [[ ! "$module" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        echo "test.sh: $LIST: '$module' is not the bare name of a test file" >&2
+        exit 1
+    fi
     first+=(--skip "suite::$module::")
     quiet+=("suite::$module::")
-done < "$REPO/tests/nosync/modules.txt"
+done <<<"$modules"
 cargo_test "${first[@]}"
 WRAP=tests/nosync/run.sh
 [[ -n "${TEST_SH_DRY:-}" ]] || WRAP="$REPO/$WRAP"

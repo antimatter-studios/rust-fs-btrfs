@@ -70,6 +70,36 @@ lib="$(FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 scripts/test.sh --locked --lib 2>/de
 [ "$lib" = "would run: cargo test --features cli --locked --lib" ] && ok "the library alone does not run the listed files" || fail "the library: $lib"
 all="$(FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 scripts/test.sh --locked 2>/dev/null)"
 if [ "$(uname -s)" = Linux ]; then [ "$(wc -l <<<"$all")" = 2 ] && ok "no choice of program is every program, and is split" || fail "no choice: $all"; fi
+# With no name in the list, the second step would have no filter and run every test.
+# A copy of the script, with another list: it runs nothing here.
+mkdir -p "$tmp/copy/scripts" "$tmp/copy/tests/nosync"
+cp scripts/test.sh "$tmp/copy/scripts/"
+listed() { # a list as printf writes it; what test.sh says it would run
+    printf "$1" >"$tmp/copy/tests/nosync/modules.txt"
+    FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 "$tmp/copy/scripts/test.sh" --locked --test main 2>"$tmp/err"
+}
+if [ "$(uname -s)" = Linux ]; then
+    for list in '' '\n' '# a comment\n' '\n# a comment\n   \n' '\r\n' ' \t\n' '# no line break'; do
+        if said="$(listed "$list")"; then
+            fail "a list that names nothing is accepted: $(printf '%q' "$list")"
+        elif [ -n "$said" ]; then
+            fail "refused only after something ran: $said"
+        else
+            grep -q "names no test file" "$tmp/err" || fail "refused for another reason: $(tail -1 "$tmp/err")"
+        fi
+    done
+    for list in './cli_import\n' 'cli_import.rs\n' 'suite::cli_import\n' 'cli_import cli_defrag\n' '*\n' 'cli_import\n::\n'; do
+        said="$(listed "$list")" && fail "a line that is no name is accepted: $(printf '%q' "$list")"
+        [ -z "${said:-}" ] || fail "refused only after something ran: $said"
+    done
+    good="$(listed 'cli_import\n')"
+    for list in 'cli_import' '  cli_import\n' 'cli_import\r\n' '\n# why\ncli_import # this one\n\n'; do
+        [ -n "$good" ] && [ "$(listed "$list")" = "$good" ] || fail "read as another list: $(printf '%q' "$list")"
+    done
+    rm -f "$tmp/copy/tests/nosync/modules.txt"
+    FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 "$tmp/copy/scripts/test.sh" --locked --test main >/dev/null 2>&1 && fail "a list that is not there is accepted"
+    ok "a list that names nothing, or is no list of names, is refused before anything runs"
+fi
 for t in 'test:unit unit' 'whole suite, test profile'; do
     grep -F "$t" chores.yml | grep -q 'FS_BTRFS_TEST_NOSYNC=1' && ok "the tier ($t) asks for it" || fail "the tier ($t) does not ask for it"
 done
