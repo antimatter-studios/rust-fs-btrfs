@@ -22,8 +22,8 @@ fn offset_past_end(target: &OsString, offset: u64, size: u64) -> CliError {
 /// Open `target` read-only, `offset` bytes in.
 pub fn open(target: &OsString, offset: u64) -> Result<Arc<dyn BlockRead>, CliError> {
     let name = target.to_string_lossy();
-    let dev =
-        FileDevice::open(&*name).map_err(|e| CliError::failed(format!("open {name}: {e}")))?;
+    let dev = FileDevice::open(std::path::Path::new(target))
+        .map_err(|e| CliError::failed(format!("open {name}: {e}")))?;
     let size = dev.size_bytes();
     if offset == 0 {
         return Ok(Arc::new(dev));

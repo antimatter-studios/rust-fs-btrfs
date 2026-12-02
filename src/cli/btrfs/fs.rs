@@ -154,7 +154,7 @@ fn command() -> Cmd {
                         .long("output")
                         .value_name("FILE")
                         .value_parser(value_parser!(OsString))
-                        .help("Write here instead of stdout"),
+                        .help("Write here instead of stdout; never the image itself"),
                 )
                 .after_help(
                     "Examples:\n  fs.btrfs disk.img read /etc/hostname\n  \
@@ -738,6 +738,7 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
         "ls" => ls(&device::mount(target, offset)?, path_arg(sub)),
         "stat" => stat(&device::mount(target, offset)?, path_arg(sub)),
         "read" => read(
+            target,
             &device::mount(target, offset)?,
             path_arg(sub),
             sub.get_one("output"),
@@ -761,7 +762,12 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
                     transfer::XattrOptions::from_matches(sub)?,
                 )
             } else {
-                export(&root, &request, transfer::ExportOptions::from_matches(sub)?)
+                export(
+                    target,
+                    &root,
+                    &request,
+                    transfer::ExportOptions::from_matches(sub)?,
+                )
             }
         }
         "import" => super::import::import(target, offset, sub),
@@ -769,6 +775,7 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
             "positioned write (--at) is not supported",
         )),
         "xattr" => xattr(
+            target,
             &device::mount(target, offset)?,
             path_arg(sub),
             sub.get_one::<OsString>("name").map(os_bytes),
@@ -2043,6 +2050,7 @@ fn stat(root: &Filesystem, path: &[u8]) -> Result<Outcome, CliError> {
 /// subvolumes and snapshots. A value is read completely before any output
 /// is opened, so lookup failures cannot truncate a destination file.
 fn xattr(
+    target: &OsString,
     root: &Filesystem,
     path: &[u8],
     name: Option<&[u8]>,
@@ -2063,24 +2071,11 @@ fn xattr(
                     show(name)
                 ))
             })?;
-        if let Some(file) = output {
-            let dest = std::path::Path::new(file);
-            let mut partial = dest.as_os_str().to_owned();
-            partial.push(".partial");
-            let partial = std::path::PathBuf::from(partial);
-            let written =
-                std::fs::write(&partial, &value).and_then(|()| std::fs::rename(&partial, dest));
-            if let Err(e) = written {
-                let _ = std::fs::remove_file(&partial);
-                return Err(CliError::failed(format!("write {}: {e}", dest.display())));
-            }
-        } else {
-            let mut stdout = std::io::stdout().lock();
-            stdout
-                .write_all(&value)
-                .and_then(|()| stdout.flush())
-                .map_err(|e| CliError::failed(format!("write: {e}")))?;
-        }
+        deliver(target, output, &mut |sink| {
+            sink.write_all(&value)
+                .and_then(|()| sink.flush())
+                .map_err(|e| CliError::failed(format!("write: {e}")))
+        })?;
         return Ok(Outcome::done());
     }
     let mut attrs = fs
@@ -2137,6 +2132,7 @@ impl transfer::FileSource for ExportSource<'_> {
 
 /// Resolve the source here; core owns copying, digesting and publication.
 fn export(
+    target: &OsString,
     root: &Filesystem,
     request: &transfer::ExportRequest,
     options: transfer::ExportOptions,
@@ -2160,6 +2156,12 @@ fn export(
             "{}: not a regular file",
             show(path)
         )));
+    }
+    // Not `FileSource::image_path`, which also takes a shared lock and probes
+    // the host's mounts, for stdout too: a readable image would fail to export
+    // when either does.
+    if let transfer::Output::File(dest) = &request.output {
+        transfer::refuse_image_alias(Path::new(target), dest)?;
     }
     transfer::export_with_options(
         request,
@@ -2367,13 +2369,58 @@ impl transfer::TreeSource for TreeExport<'_> {
     }
 }
 
+/// Hand `copy` stdout, or with `-o FILE` a new `FILE.partial` renamed to FILE
+/// once `copy` succeeds and removed if it fails, so FILE is never left half
+/// written. FILE is never the image being read, under any name, and a
+/// `FILE.partial` already there is another command's, or the image itself: it
+/// is neither opened nor removed.
+fn deliver(
+    target: &OsString,
+    output: Option<&OsString>,
+    copy: &mut dyn FnMut(&mut dyn Write) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let Some(file) = output else {
+        return copy(&mut std::io::stdout().lock());
+    };
+    let dest = Path::new(file);
+    transfer::refuse_image_alias(Path::new(target), dest)?;
+    let mut partial = dest.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let mut staged = std::fs::File::create_new(&partial).map_err(|e| {
+        CliError::failed(if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "{}: already exists, so it is not overwritten; remove it if it is a leftover, \
+                 and run again",
+                partial.display()
+            )
+        } else {
+            format!("create {}: {e}", partial.display())
+        })
+    })?;
+    let copied = copy(&mut staged);
+    drop(staged);
+    let delivered = copied.and_then(|()| {
+        std::fs::rename(&partial, dest)
+            .map_err(|e| CliError::failed(format!("rename to {}: {e}", dest.display())))
+    });
+    if delivered.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    delivered
+}
+
 /// Stream a regular file's bytes. Each chunk is read before it is
 /// written, so a file whose blocks turn out unreadable part-way stops with
 /// status 1 and what came before stays on stdout; everything that can be
 /// refused up front (no such path, a directory, a symlink) is refused
-/// before a byte is written. `-o FILE` writes `FILE.partial` and renames
-/// it, so FILE is never left half written.
-fn read(root: &Filesystem, path: &[u8], output: Option<&OsString>) -> Result<Outcome, CliError> {
+/// before a byte is written.
+fn read(
+    target: &OsString,
+    root: &Filesystem,
+    path: &[u8],
+    output: Option<&OsString>,
+) -> Result<Outcome, CliError> {
     let found = root
         .resolve_path_bytes(path)
         .map_err(|e| read_error(path, e))?;
@@ -2421,24 +2468,7 @@ fn read(root: &Filesystem, path: &[u8], output: Option<&OsString>) -> Result<Out
         sink.flush()
             .map_err(|e| CliError::failed(format!("write: {e}")))
     };
-    match output {
-        None => copy(&mut std::io::stdout().lock())?,
-        Some(file) => {
-            let dest = std::path::Path::new(file);
-            let mut partial = dest.as_os_str().to_owned();
-            partial.push(".partial");
-            let partial = std::path::PathBuf::from(partial);
-            let mut f = std::fs::File::create(&partial)
-                .map_err(|e| CliError::failed(format!("create {}: {e}", partial.display())))?;
-            if let Err(e) = copy(&mut f) {
-                drop(f);
-                let _ = std::fs::remove_file(&partial);
-                return Err(e);
-            }
-            std::fs::rename(&partial, dest)
-                .map_err(|e| CliError::failed(format!("rename to {}: {e}", dest.display())))?;
-        }
-    }
+    deliver(target, output, &mut copy)?;
     Ok(Outcome::done())
 }
 
