@@ -201,6 +201,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.95.0
           components: rustfmt, clippy
       - name: Cache cargo
         uses: actions/cache@v4
@@ -308,6 +309,8 @@ jobs:
         run: chore siblings
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -465,6 +468,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.95.0
           components: rustfmt, clippy
       - name: Cache cargo
         uses: actions/cache@v4
@@ -626,6 +630,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.95.0
           components: rustfmt, clippy
       - name: Cache cargo
         uses: actions/cache@v4
@@ -726,6 +731,8 @@ jobs:
         run: chore siblings
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
       - name: Upstream virtiofsd 1.14.0
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
       - name: KVM, QEMU and Vagrant
@@ -890,6 +897,8 @@ jobs:
         run: chore siblings
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -996,6 +1005,8 @@ jobs:
         run: chore siblings
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}

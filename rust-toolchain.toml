@@ -5,3 +5,5 @@
 # pin used by the sister fs-* crates so a downstream vendor build is uniform.
 channel = "1.95.0"
 components = ["rustfmt", "clippy"]
+# Without this rustup fetches its default profile: the documentation too.
+profile = "minimal"
