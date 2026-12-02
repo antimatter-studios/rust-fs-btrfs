@@ -14,7 +14,7 @@ use fs_core::{BlockDevice, FileDevice};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-struct Scratch(PathBuf, bool);
+struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
@@ -23,25 +23,13 @@ impl Scratch {
         std::fs::File::create(&image)
             .and_then(|f| f.set_len(128 << 20))
             .unwrap();
-        let dev = FileDevice::open_rw(&image).unwrap();
+        let dev = UnsyncedFile::open_scratch(&image);
         mkfs::format(&dev, &mkfs::Options::default()).unwrap();
-        Self(image, false)
-    }
-
-    /// Counts the driver's syncs and answers them with nothing; one real
-    /// flush when the last handle goes. For the two tests that make about
-    /// 800 commits and read the finished image from the host file.
-    fn unsynced(mut self) -> Self {
-        self.1 = true;
-        self
+        Self(image)
     }
 
     fn mount(&self) -> Filesystem {
-        let dev: Arc<dyn BlockDevice> = if self.1 {
-            Arc::new(UnsyncedFile::open_rw(&self.0))
-        } else {
-            Arc::new(FileDevice::open_rw(&self.0).unwrap())
-        };
+        let dev = Arc::new(UnsyncedFile::open_scratch(&self.0)) as Arc<dyn BlockDevice>;
         Filesystem::mount_rw(dev).unwrap()
     }
 
@@ -263,14 +251,7 @@ fn a_refused_snapshot_writes_nothing() {
 
 /// A volume whose top level is too full for one leaf.
 fn tall(tag: &str) -> Scratch {
-    tall_with(tag, false)
-}
-
-fn tall_with(tag: &str, unsynced: bool) -> Scratch {
-    let mut image = Scratch::new(tag);
-    if unsynced {
-        image = image.unsynced();
-    }
+    let image = Scratch::new(tag);
     let mut fs = image.mount();
     let root = fs.root_inode().unwrap().ino;
     // Enough inodes that the top level's tree outgrows one leaf.
@@ -344,7 +325,7 @@ fn a_tall_source_written_after_its_snapshot_leaves_the_snapshot_alone() {
 /// the source keeps every byte.
 #[test]
 fn a_write_into_a_tall_snapshot_lands_there_and_leaves_the_source_alone() {
-    let image = tall_with("tall-snapshot-written", true);
+    let image = tall("tall-snapshot-written");
     let source = contents(&image.mount_ro());
     let snap = {
         let mut fs = image.mount();
@@ -394,7 +375,7 @@ fn a_write_into_a_tall_snapshot_lands_there_and_leaves_the_source_alone() {
 /// read-only snapshot refuses one the same way (#734).
 #[test]
 fn a_write_a_tall_snapshot_cannot_take_writes_nothing() {
-    let image = tall_with("tall-snapshot-full", true);
+    let image = tall("tall-snapshot-full");
     let (snap, read_only) = {
         let mut fs = image.mount();
         let root = fs.root_inode().unwrap().ino;

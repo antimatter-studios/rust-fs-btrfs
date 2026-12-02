@@ -1,9 +1,9 @@
 //! Range changes through a selected subvolume's C ABI handle (#735).
 
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::capi::*;
 use fs_btrfs::{mkfs, Filesystem};
 use fs_btrfs_test_support::temp_path;
-use fs_core::FileDevice;
 use std::ffi::{c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,7 +45,7 @@ impl Scratch {
         std::fs::File::create(&path)
             .and_then(|file| file.set_len(128 << 20))
             .unwrap();
-        let device = Arc::new(FileDevice::open_rw(&path).unwrap());
+        let device = Arc::new(UnsyncedFile::open_scratch(&path));
         mkfs::format(device.as_ref(), &mkfs::Options::default()).unwrap();
         let mut top = Filesystem::mount_rw(device).unwrap();
         let root = top.lookup_path("/").unwrap().ino;

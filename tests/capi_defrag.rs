@@ -15,6 +15,7 @@
 // deprecation release (`layers::BtrfsVolume` replaces them).
 #![allow(deprecated)]
 
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::capi::*;
 use fs_btrfs::{mkfs, Filesystem};
 use fs_btrfs_test_support::temp_path;
@@ -66,7 +67,7 @@ impl Scratch {
         std::fs::File::create(&image)
             .and_then(|f| f.set_len(128 << 20))
             .unwrap();
-        let dev = FileDevice::open_rw(&image).unwrap();
+        let dev = UnsyncedFile::open_scratch(&image);
         mkfs::format(&dev, &mkfs::Options::default()).unwrap();
         drop(dev);
         let mut fs = mount_rw(&image);
@@ -103,7 +104,7 @@ impl Drop for Scratch {
 }
 
 fn mount_rw(image: &Path) -> Filesystem {
-    let dev = Arc::new(FileDevice::open_rw(image).expect("open read-write"));
+    let dev = Arc::new(UnsyncedFile::open_scratch(image));
     Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount read-write")
 }
 

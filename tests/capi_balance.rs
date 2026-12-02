@@ -10,12 +10,13 @@
 //!
 //! No fixture, no VM: the unit tier.
 
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::balance::profile_bits;
 use fs_btrfs::capi::*;
 use fs_btrfs::chunk::block_group as bg;
 use fs_btrfs::{mkfs, ChunkProfile, Filesystem};
 use fs_btrfs_test_support::{assert_image_unchanged, snapshot_image, unique_temp_path};
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use std::ffi::{c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,7 +53,7 @@ impl Scratch {
         std::fs::File::create(&image)
             .and_then(|f| f.set_len(256 << 20))
             .unwrap();
-        let dev = FileDevice::open_rw(&image).unwrap();
+        let dev = UnsyncedFile::open_scratch(&image);
         mkfs::format(&dev, &mkfs::Options::default()).unwrap();
         drop(dev);
         let mut fs = mount_rw(&image);
@@ -74,7 +75,7 @@ impl Drop for Scratch {
 }
 
 fn mount_rw(image: &Path) -> Filesystem {
-    let dev = Arc::new(FileDevice::open_rw(image).unwrap());
+    let dev = Arc::new(UnsyncedFile::open_scratch(image));
     Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).unwrap()
 }
 

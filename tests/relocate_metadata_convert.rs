@@ -4,11 +4,12 @@
 //! kernel-written volume converted the same way is in
 //! tests/relocate_metadata_group_kernel.rs.
 
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::block_group::BlockGroup;
 use fs_btrfs::chunk::block_group::{DUP, SYSTEM};
 use fs_btrfs::{mkfs, ChunkProfile, Error, Filesystem};
 use fs_btrfs_test_support::temp_path;
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ impl Scratch {
         std::fs::File::create(&image)
             .and_then(|f| f.set_len(256 << 20))
             .unwrap();
-        let dev = FileDevice::open_rw(&image).unwrap();
+        let dev = UnsyncedFile::open_scratch(&image);
         mkfs::format(&dev, &mkfs::Options::default()).unwrap();
         drop(dev);
         Self(image)
@@ -36,7 +37,7 @@ impl Drop for Scratch {
 }
 
 fn mount_rw(image: &Path) -> Filesystem {
-    let dev = Arc::new(FileDevice::open_rw(image).expect("open read-write"));
+    let dev = Arc::new(UnsyncedFile::open_scratch(image));
     Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount read-write")
 }
 

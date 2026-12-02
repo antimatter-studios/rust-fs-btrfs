@@ -17,10 +17,11 @@
 // deprecation release (`layers::BtrfsVolume` replaces them).
 #![allow(deprecated)]
 
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs::inode::FIRST_FREE_OBJECTID;
 use fs_btrfs_test_support::scratch_image;
-use fs_core::{BlockDevice, BlockRead, FileDevice};
+use fs_core::{BlockDevice, BlockRead};
 use std::sync::Arc;
 
 const BYTES: u64 = 256 << 20;
@@ -45,7 +46,7 @@ fn listed(fs: &Filesystem) -> Vec<Vec<u8>> {
 #[test]
 fn a_directory_that_fills_its_leaf_goes_on_taking_names() {
     let image = scratch_image("leaf-split", BYTES).expect("a scratch image");
-    let dev = Arc::new(FileDevice::open_rw(image.path()).expect("open the scratch image"));
+    let dev = Arc::new(UnsyncedFile::open_scratch(image.path()));
     let opts = fs_btrfs::mkfs::Options {
         nodesize: 4096,
         ..fs_btrfs::mkfs::Options::default()

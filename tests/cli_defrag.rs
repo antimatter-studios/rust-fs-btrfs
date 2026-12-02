@@ -10,8 +10,9 @@
 //! No fixture, no VM: the unit tier.
 
 use crate::cli_support::*;
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::Filesystem;
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ fn pattern(append: usize) -> Vec<u8> {
 }
 
 fn mount_rw(img: &Path) -> Filesystem {
-    let dev = Arc::new(FileDevice::open_rw(img).unwrap());
+    let dev = Arc::new(UnsyncedFile::open_scratch(img));
     Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).unwrap()
 }
 

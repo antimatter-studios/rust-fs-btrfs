@@ -18,6 +18,7 @@ pub struct UnsyncedFile {
     file: FileDevice,
     writes_since_flush: AtomicU64,
     requested: AtomicU64,
+    flush_at_end: bool,
 }
 
 impl UnsyncedFile {
@@ -26,7 +27,18 @@ impl UnsyncedFile {
             file: FileDevice::open_rw(path).expect("open read-write"),
             writes_since_flush: AtomicU64::new(0),
             requested: AtomicU64::new(0),
+            flush_at_end: true,
         }
+    }
+
+    /// For a file only this machine's processes read, through the page cache:
+    /// it needs no flush at all, so not even the last one is made. Every
+    /// write must still be followed by a flush request.
+    #[allow(dead_code)]
+    pub fn open_scratch(path: &Path) -> Self {
+        let mut device = Self::open_rw(path);
+        device.flush_at_end = false;
+        device
     }
 
     /// How many flushes the driver has asked for.
@@ -74,7 +86,11 @@ impl BlockDevice for UnsyncedFile {
 impl Drop for UnsyncedFile {
     fn drop(&mut self) {
         // The one real flush, whatever happened above.
-        let flushed = self.file.flush();
+        let flushed = if self.flush_at_end {
+            self.file.flush()
+        } else {
+            Ok(())
+        };
         if std::thread::panicking() {
             return;
         }
