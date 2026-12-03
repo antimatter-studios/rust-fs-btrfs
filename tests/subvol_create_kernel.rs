@@ -28,6 +28,7 @@ use fs_btrfs::fs::Filesystem;
 use fs_btrfs::subvol::FS_TREE_OBJECTID;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, fixture, guest_kernel_probe, guest_kernel_write_ok,
+    tree_number, uuid_items,
 };
 use fs_core::{BlockDevice, FileDevice};
 
@@ -48,38 +49,6 @@ fn uuid_bytes(text: &str) -> [u8; 16] {
     for (i, b) in out.iter_mut().enumerate() {
         *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
             .unwrap_or_else(|e| panic!("{text:?} is not a UUID: {e}"));
-    }
-    out
-}
-
-/// A number dump-tree printed, in hex when it says so.
-fn number(token: &str) -> u64 {
-    let t = token.trim_matches(|c| c == '(' || c == ')');
-    match t.strip_prefix("0x") {
-        Some(hex) => u64::from_str_radix(hex, 16),
-        None => t.parse(),
-    }
-    .unwrap_or_else(|e| panic!("{token:?} in a dump-tree key: {e}"))
-}
-
-/// Every `UUID_KEY_SUBVOL` item in a dump of the UUID tree, as its key's
-/// objectid and offset and the ids it lists.
-fn uuid_items(dump: &str) -> Vec<((u64, u64), Vec<u64>)> {
-    let mut out: Vec<((u64, u64), Vec<u64>)> = Vec::new();
-    for line in dump.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if let Some(at) = words.iter().position(|w| *w == "UUID_KEY_SUBVOL") {
-            assert!(
-                at >= 1 && at + 1 < words.len(),
-                "a UUID tree key this test cannot read: {line:?}"
-            );
-            out.push(((number(words[at - 1]), number(words[at + 1])), Vec::new()));
-        } else if let (Some(&"subvol_id"), Some(id)) = (words.first(), words.get(1)) {
-            out.last_mut()
-                .unwrap_or_else(|| panic!("a subvol_id before any key: {line:?}"))
-                .1
-                .push(number(id));
-        }
     }
     out
 }
@@ -206,7 +175,11 @@ echo "snap $(cat made-snap/k.txt)"
                     .copied()
                     .unwrap_or_else(|| panic!("no {name} in {l:?}"))
             };
-            (number(field("ID")), number(field("parent")), field("path"))
+            (
+                tree_number(field("ID")),
+                tree_number(field("parent")),
+                field("path"),
+            )
         })
         .collect();
     assert!(

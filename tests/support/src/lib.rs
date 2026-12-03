@@ -749,6 +749,50 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// A number dump-tree printed, in hex when it says so.
+pub fn tree_number(token: &str) -> u64 {
+    let t = token.trim_matches(|c| c == '(' || c == ')');
+    match t.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => t.parse(),
+    }
+    .unwrap_or_else(|e| panic!("{token:?} in a dump-tree key: {e}"))
+}
+
+/// Every `UUID_KEY_SUBVOL` item in a dump of the UUID tree, as its key's
+/// objectid and offset and the ids it lists. A node pointer is not an item,
+/// and the ids of an item of another kind belong to none of these.
+pub fn uuid_items(dump: &str) -> Vec<((u64, u64), Vec<u64>)> {
+    let mut out: Vec<((u64, u64), Vec<u64>)> = Vec::new();
+    // Whether the last key was one of these items; `None` before any key.
+    let mut inside = None;
+    for line in dump.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if line.contains("key (") {
+            inside = Some(tree_item_header(line, " UUID_KEY_SUBVOL "));
+            if inside == Some(true) {
+                let at = words
+                    .iter()
+                    .position(|w| *w == "UUID_KEY_SUBVOL")
+                    .filter(|at| *at >= 1 && at + 1 < words.len())
+                    .unwrap_or_else(|| panic!("a UUID tree key this cannot read: {line:?}"));
+                out.push((
+                    (tree_number(words[at - 1]), tree_number(words[at + 1])),
+                    Vec::new(),
+                ));
+            }
+        } else if let (Some(&"subvol_id"), Some(id)) = (words.first(), words.get(1)) {
+            if inside.unwrap_or_else(|| panic!("a subvol_id before any key: {line:?}")) {
+                out.last_mut()
+                    .expect("an item was pushed")
+                    .1
+                    .push(tree_number(id));
+            }
+        }
+    }
+    out
+}
+
 /// Whether an image's superblock says the filesystem spans more than one
 /// device.
 ///

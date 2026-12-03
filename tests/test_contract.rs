@@ -70,6 +70,28 @@ fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The same for the UUID tree's reader. Here a leaf begins with the item under
+/// test, and an item of the other kind follows it (#811).
+#[test]
+fn the_uuid_tree_reader_takes_each_subvolume_item_once_with_its_own_ids() {
+    let dump = "node 30408704 level 1 items 2 free space 119 generation 9 owner UUID_TREE\n\
+        \tkey (0x11 UUID_KEY_SUBVOL 0x12) block 30425088 gen 9\n\
+        \tkey (0x21 UUID_KEY_SUBVOL 0x22) block 30441472 gen 9\n\
+        leaf 30425088 items 2 free space 3900 generation 9 owner UUID_TREE\n\
+        \titem 0 key (0x11 UUID_KEY_SUBVOL 0x12) itemoff 3987 itemsize 8\n\
+        \t\tsubvol_id 256\n\
+        \titem 1 key (0x11 UUID_KEY_RECEIVED_SUBVOL 0x13) itemoff 3979 itemsize 8\n\
+        \t\tsubvol_id 300\n\
+        leaf 30441472 items 1 free space 3900 generation 9 owner UUID_TREE\n\
+        \titem 0 key (0x21 UUID_KEY_SUBVOL 0x22) itemoff 3979 itemsize 16\n\
+        \t\tsubvol_id 257\n\
+        \t\tsubvol_id 258\n";
+    assert_eq!(
+        fs_btrfs_test_support::uuid_items(dump),
+        [((0x11, 0x12), vec![256]), ((0x21, 0x22), vec![257, 258]),]
+    );
+}
+
 /// Every `.rs` file under `dir`, recursively, except the support crate
 /// (which is where the sanctioned helpers live) and this file (whose
 /// self-test spells out the shapes it refuses).
