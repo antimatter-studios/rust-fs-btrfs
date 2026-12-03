@@ -3,9 +3,9 @@
 //!
 //! The volumes here are CONSTRUCTED, not made by a kernel. Each test reads a
 //! native crash image whose log removes names from `/`, and edits its one
-//! committed leaf or its one log leaf, with fresh checksums. The image is never
-//! written or copied: changed sectors are held in memory, over it. Every
-//! refusal has a control: the same kind of edit, which replays.
+//! committed leaf or its one log leaf, with fresh checksums, on a private
+//! sparse copy of the image. Every refusal has a control: the same kind of
+//! edit, which replays.
 
 // The read-only opener deprecated in 0.12.0 stays in use here for its
 // deprecation release (`layers::BtrfsVolume` replaces it).
@@ -20,11 +20,10 @@ use fs_btrfs::log_tree::DIR_LOG_INDEX_KEY;
 use fs_btrfs::tree_write::{build_leaf, BlockIdentity, LeafItem};
 use fs_btrfs::verity::{VERITY_DESC_ITEM_KEY, VERITY_MERKLE_ITEM_KEY};
 use fs_btrfs::Error;
-use fs_btrfs_test_support::fixture;
-use fs_core::{BlockDevice, BlockRead, CachingDevice, FileDevice};
-use std::collections::{btree_map::Entry, BTreeMap};
+use fs_btrfs_test_support::{fixture, snapshot_image, ScratchImage};
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Symbolic link `l`, device nodes `c` and `b`, FIFO `p` and socket `s` lose
 /// their only names; the file `k` stays.
@@ -92,73 +91,9 @@ fn renamed(entry: &[u8], name: &str) -> Vec<u8> {
     entry
 }
 
-const SECTOR: u64 = 4096;
-/// The most one volume may hold in memory: far more than a replay writes, and
-/// far less than an image.
-const MOST_HELD: usize = 1 << 20;
-/// The read cache of one image: 256 KiB.
-const CACHED_BLOCK: u64 = 16 << 10;
-const CACHED_BLOCKS: usize = 16;
-
-/// A crash image, opened read-only, under the sectors changed since.
-struct Overlay {
-    /// Behind a small read cache: one replay reads the same blocks hundreds
-    /// of times.
-    base: Arc<CachingDevice>,
-    changed: Mutex<BTreeMap<u64, Vec<u8>>>,
-}
-
-impl BlockRead for Overlay {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        self.base.read_at(offset, buf)?;
-        let end = offset + buf.len() as u64;
-        let changed = self.changed.lock().unwrap();
-        for (&at, data) in changed.range(offset / SECTOR * SECTOR..end) {
-            let (from, to) = (at.max(offset), (at + SECTOR).min(end));
-            buf[(from - offset) as usize..(to - offset) as usize]
-                .copy_from_slice(&data[(from - at) as usize..(to - at) as usize]);
-        }
-        Ok(())
-    }
-
-    fn size_bytes(&self) -> u64 {
-        self.base.size_bytes()
-    }
-}
-
-impl BlockDevice for Overlay {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let end = offset + buf.len() as u64;
-        assert!(end <= self.size_bytes(), "a write past the end");
-        let mut changed = self.changed.lock().unwrap();
-        let mut at = offset / SECTOR * SECTOR;
-        while at < end {
-            let sector = match changed.entry(at) {
-                Entry::Occupied(held) => held.into_mut(),
-                Entry::Vacant(new) => {
-                    let mut sector = vec![0; SECTOR as usize];
-                    self.base.read_at(at, &mut sector)?;
-                    new.insert(sector)
-                }
-            };
-            let (from, to) = (at.max(offset), (at + SECTOR).min(end));
-            sector[(from - at) as usize..(to - at) as usize]
-                .copy_from_slice(&buf[(from - offset) as usize..(to - offset) as usize]);
-            at += SECTOR;
-        }
-        let held = changed.len() * SECTOR as usize;
-        assert!(held <= MOST_HELD, "{held} bytes held in memory");
-        Ok(())
-    }
-
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
 /// A writable volume on which every attempt to change it is counted and fails.
 struct RefusesChange {
-    volume: Arc<Overlay>,
+    volume: Arc<FileDevice>,
     attempts: AtomicU64,
 }
 
@@ -201,24 +136,25 @@ impl BlockDevice for RefusesChange {
     }
 }
 
-/// A crash image and the changes one test makes to it.
-struct Volume(Arc<Overlay>);
+/// A private copy of a crash image, removed when the test ends.
+struct Volume {
+    device: Arc<FileDevice>,
+    _image: ScratchImage,
+}
 
 impl Volume {
     fn new(image: &str) -> Volume {
-        Volume(Arc::new(Overlay {
-            base: CachingDevice::read_only(
-                Arc::new(FileDevice::open(fixture(image)).expect("open the fixture read-only")),
-                CACHED_BLOCK,
-                CACHED_BLOCKS,
-            ),
-            changed: Mutex::default(),
-        }))
+        let image = snapshot_image(fixture(image)).expect("copy the fixture to scratch");
+        let device = Arc::new(FileDevice::open_rw(image.path()).expect("open the scratch image"));
+        Volume {
+            device,
+            _image: image,
+        }
     }
 
     /// The volume's committed trees.
     fn view(&self) -> Filesystem {
-        Filesystem::mount_ignoring_log(self.0.clone() as Arc<dyn BlockRead>)
+        Filesystem::mount_ignoring_log(self.device.clone() as Arc<dyn BlockRead>)
             .expect("read the volume without replay")
     }
 
@@ -295,7 +231,7 @@ impl Volume {
         .expect("rebuild the leaf");
         for mirror in 0..fs.chunk_map().mirrors_at(at).unwrap() {
             let to = fs.chunk_map().map_mirror(at, mirror).unwrap();
-            self.0.write_at(to.physical, &bytes).unwrap();
+            self.device.write_at(to.physical, &bytes).unwrap();
         }
     }
 
@@ -333,7 +269,7 @@ impl Volume {
     fn assert_refused(&self, what: &str) {
         self.view().log().unwrap().expect("the rebuilt log reads");
         let device = Arc::new(RefusesChange {
-            volume: self.0.clone(),
+            volume: self.device.clone(),
             attempts: AtomicU64::new(0),
         });
         let error = Filesystem::mount_rw(device.clone() as Arc<dyn BlockDevice>).err();
@@ -359,7 +295,7 @@ impl Volume {
         for entry in entries {
             find(&mut before, entry);
         }
-        let fs = Filesystem::mount_rw(self.0.clone() as Arc<dyn BlockDevice>)
+        let fs = Filesystem::mount_rw(self.device.clone() as Arc<dyn BlockDevice>)
             .expect("the control replays");
         assert_eq!(fs.superblock().log_root, 0, "the log was replayed");
         drop(fs);
@@ -433,8 +369,8 @@ fn an_inode_with_verity_items_losing_its_last_name_is_refused_without_writing() 
 fn a_link_or_node_keeping_another_name_is_refused_without_writing() {
     for name in ["l", "c", "b", "p", "s"] {
         let other = "z";
-        let (ino, index) = Volume::new(NODES).named(name);
         let volume = Volume::new(NODES);
+        let (ino, index) = volume.named(name);
         volume.edit_committed(|items| {
             let entry = find(items, key(ROOT_DIR, DIR_INDEX_KEY, index)).clone();
             let entry = renamed(&entry, other);
