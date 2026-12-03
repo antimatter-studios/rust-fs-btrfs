@@ -7,6 +7,7 @@ helper=scripts/ci-ensure-build-packages.sh
 # Accept a workflow directory so the guard can be run on the old inline steps.
 python3 - "${1:-$repo/.github/workflows}" "$helper" <<'PY'
 from pathlib import Path
+import re
 import sys
 import yaml
 
@@ -48,6 +49,16 @@ for filename, jobs in affected.items():
                 errors.append(f"{filename}:{job}: checkout requires contents: read")
     if filename == "dirtylog-fixtures.yml" and helper not in workflow["on"]["pull_request"]["paths"]:
         errors.append(f"{filename}: pull_request paths must include {helper}")
+for path in sorted(workflows.glob("*.y*ml")):
+    workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+    for job, definition in workflow["jobs"].items():
+        for step in definition.get("steps", []):
+            if re.search(r"\bapt(?:-get)?\s(?:.*\s)?(?:update|install)\b", step.get("run", "")):
+                errors.append(f"{path.name}:{job}: package setup must use {helper}")
+lint = [step for step in yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["unit"]["steps"]
+        if step.get("name") == "Shell guard prerequisites"]
+if len(lint) != 1 or lint[0].get("run") != f"bash {helper} ripgrep python3-yaml procps" or "if" in lint[0]:
+    errors.append(f"ci.yml:unit: the shell guards need ripgrep, python3-yaml and procps from {helper}")
 if errors:
     sys.exit("\n".join(errors))
 PY
@@ -74,9 +85,10 @@ cat >"$work/sudo" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 printf '%s\n' "$*" >>"$CALLS"
-case "$1 $2" in
-    'apt-get update') exit "${UPDATE_RESULT:-0}" ;;
-    'apt-get install') exit "${INSTALL_RESULT:-0}" ;;
+[[ "$1 $2 $3" == 'apt-get -o Acquire::Retries=3' ]] || exit 99
+case "$4" in
+    update) exit "${UPDATE_RESULT:-0}" ;;
+    install) exit "${INSTALL_RESULT:-0}" ;;
     *) exit 99 ;;
 esac
 STUB
@@ -84,35 +96,38 @@ chmod +x "$work"/{dpkg-query,sudo}
 
 queries=$'query build-essential\nquery curl\nquery jq'
 toolchain_queries=$'query build-essential\nquery gcc\nquery g++\nquery make\nquery libc6-dev\nquery curl\nquery jq'
-update='apt-get update -o APT::Update::Error-Mode=any'
+update='apt-get -o Acquire::Retries=3 update'
+install='apt-get -o Acquire::Retries=3 install -y --no-install-recommends'
 packages=()
 check() {
     local expected_status="$1" expected_calls="$2" status=0
     shift 2
     : >"$CALLS"
     env RUNNER_OS=Linux RUNNER_ENVIRONMENT=self-hosted \
-        "$@" bash "$repo/$helper" "${packages[@]}" || status=$?
+        "$@" bash "$repo/$helper" "${packages[@]}" 2>"$work/stderr" || status=$?
     if [[ "$status" != "$expected_status" || "$(cat "$CALLS")" != "$expected_calls" ]]; then
         printf 'Expected status %s and calls:\n%s\nGot status %s and calls:\n' \
             "$expected_status" "$expected_calls" "$status" >&2
-        cat "$CALLS" >&2
+        cat "$CALLS" "$work/stderr" >&2
         return 1
     fi
 }
 
 check 0 "$queries"
 check 0 "$toolchain_queries" RUNNER_ENVIRONMENT=github-hosted BUILD_STATUS=config-files
-check 0 "$toolchain_queries"$'\n'"$update"$'\napt-get install -y build-essential' \
+check 0 "$toolchain_queries"$'\n'"$update"$'\n'"$install build-essential" \
     BUILD_STATUS=config-files LIBC_MISSING=1
-check 0 "$queries"$'\n'"$update"$'\napt-get install -y jq' \
+check 0 "$queries"$'\n'"$update"$'\n'"$install jq" \
     RUNNER_ENVIRONMENT=github-hosted JQ_STATUS=unpacked
-check 0 "$toolchain_queries"$'\n'"$update"$'\napt-get install -y build-essential curl' \
+check 0 "$toolchain_queries"$'\n'"$update"$'\n'"$install build-essential curl" \
     BUILD_STATUS=config-files LIBC_MISSING=1 CURL_MISSING=1
-check 42 "$queries"$'\n'"$update" CURL_MISSING=1 UPDATE_RESULT=42
-check 43 "$queries"$'\n'"$update"$'\napt-get install -y curl' CURL_MISSING=1 INSTALL_RESULT=43
+# A source that cannot be reached fails the update, not the job.
+check 0 "$queries"$'\n'"$update"$'\n'"$install curl" CURL_MISSING=1 UPDATE_RESULT=100
+check 43 "$queries"$'\n'"$update"$'\n'"$install curl" CURL_MISSING=1 UPDATE_RESULT=100 INSTALL_RESULT=43
+check 43 "$queries"$'\n'"$update"$'\n'"$install curl" CURL_MISSING=1 INSTALL_RESULT=43
 
 packages=(jq)
 check 0 'query jq' RUNNER_ENVIRONMENT=github-hosted
-check 0 'query jq'$'\n'"$update"$'\napt-get install -y jq' JQ_STATUS=unpacked
+check 0 'query jq'$'\n'"$update"$'\n'"$install jq" JQ_STATUS=unpacked
 
-echo "ok ci-ensure-build-packages: 15 workflow steps and 9 helper cases"
+echo "ok ci-ensure-build-packages: 16 workflow steps and 10 helper cases"

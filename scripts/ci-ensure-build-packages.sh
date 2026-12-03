@@ -26,6 +26,9 @@ for package in "$@"; do
 done
 
 if (( ${#missing[@]} )); then
-    sudo apt-get update -o APT::Update::Error-Mode=any
-    sudo apt-get install -y "${missing[@]}"
+    # One unreachable mirror is not a failed job. The install decides: it fails
+    # when a needed package cannot be had from the sources that answered.
+    sudo apt-get -o Acquire::Retries=3 update ||
+        echo "::warning::apt-get update failed; installing from the sources that answered" >&2
+    sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${missing[@]}"
 fi
