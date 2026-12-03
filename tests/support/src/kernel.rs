@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::process::Output;
 use std::sync::Mutex;
 
-use crate::oracle::{guest_quote, guest_shell, repo, session, Run};
+use crate::oracle::{guest_quote, guest_shell, in_guest, repo, session, Run};
 
 /// Mount `image` read-only in the guest and run `script` against it.
 ///
@@ -157,8 +157,14 @@ fn guest_script(image: &str, script: &str, mount: Mount, run: &Run, clear_log: b
     } else {
         ""
     };
+    // The guest suite binds repo/tmp to guest disk. A read-only loop can
+    // use one of those private scratch files directly. The device check
+    // below keeps the copy when scratch resolves to a shared mount.
+    let local_scratch = mount == Mount::ReadOnly
+        && in_guest()
+        && std::path::Path::new(image).starts_with(repo().join("tmp"));
     let copy_back = if mount == Mount::ReadWrite {
-        "cp --sparse=always \"$work/image\" $IMG"
+        r#"cp --sparse=always -- "$work/image" "$IMG""#
     } else {
         "true"
     };
@@ -168,31 +174,76 @@ mkdir -p {dir}
 IMG={image}
 work="$(mktemp -d /var/tmp/fs-btrfs-kernel.XXXXXX)"
 mnt="$work/mnt"
-mkdir -p "$mnt"
-cp --sparse=always "$IMG" "$work/image"
-udevadm settle
-btrfs device scan --forget >/dev/null
-loop="$(losetup --find --show {losetup} "$work/image")"
+backing="$work/image"
+loop=""
+bound=0
+status=0
+teardown_failed() {{
+    printf 'kernel oracle: %s; work kept at %s\n' "$1" "$work" >&2
+    exit 1
+}}
 cleanup() {{
-    mountpoint -q "$mnt" && umount "$mnt" || true
-    losetup -d "$loop" 2>/dev/null || true
+    local result=$? probe=0 settle_status=0 attempt error
+    trap - EXIT
+    if [ -d "$mnt" ]; then
+        mountpoint -q -- "$mnt" || probe=$?
+        case "$probe" in
+            0) umount -- "$mnt" || teardown_failed "could not unmount $mnt" ;;
+            32) ;;
+            *) teardown_failed "could not determine whether $mnt was mounted (status $probe)" ;;
+        esac
+    fi
+    if [ -n "$loop" ]; then
+        losetup -d "$loop" || teardown_failed "could not detach $loop"
+        udevadm settle --timeout=10 || settle_status=$?
+    fi
+    # The loop opens the bind mount, so a regular unmount proves that
+    # autoclear has dropped its file reference. Detach and udev settlement
+    # alone can return while the kernel still holds that reference.
+    if [ "$bound" = 1 ]; then
+        for ((attempt = 0; attempt < 50; attempt++)); do
+            if error=$(umount -- "$backing" 2>&1); then
+                bound=0
+                break
+            fi
+            sleep 0.1
+        done
+        [ "$bound" = 0 ] || teardown_failed "could not release backing file $backing: $error"
+    fi
+    if [ "$settle_status" != 0 ]; then
+        printf 'kernel oracle: udev did not settle after detaching %s (status %s)\n' "$loop" "$settle_status" >&2
+        result="$settle_status"
+    fi
+    # The kernel writes on unmount. Copy back a successful writable run
+    # only after the mount is gone and the loop has been detached.
+    if [ "$result" = 0 ] && [ "$status" = 0 ]; then
+        {copy_back} || result=$?
+    fi
+    rm -rf -- "$work" || teardown_failed "could not remove $work"
+    # Publishing the script status makes Rust treat the oracle as completed.
+    # Do that only once all teardown steps have succeeded.
+    if [ "$result" = 0 ]; then
+        printf %s "$status" > {status}
+    fi
+    exit "$result"
 }}
 trap cleanup EXIT
+mkdir -p "$mnt"
+if [ "{local_scratch}" = 1 ] && [ "$(stat -Lc %d -- "$IMG")" = "$(stat -c %d -- "$work")" ]; then
+    touch "$backing"
+    mount --bind "$IMG" "$backing"
+    bound=1
+else
+    cp --reflink=never --sparse=always -- "$IMG" "$backing"
+fi
+udevadm settle
+btrfs device scan --forget >/dev/null
+loop="$(losetup --find --show {losetup} "$backing")"
 {clear}
 mount -t btrfs -o {options} "$loop" "$mnt"
-status=0
-MNT="$mnt" IMG="$IMG" bash -euo pipefail -c {script} > {stdout} 2> {stderr} || status=$?
-# Unmounted BEFORE the copy back: the kernel writes on umount, and an
-# image copied while mounted is one no test can reason about.
-umount "$mnt"
-losetup -d "$loop"
-trap - EXIT
-if [ "$status" = 0 ]; then
-    {copy_back}
-fi
-printf %s "$status" > {status}
-rm -rf "$work""#,
+MNT="$mnt" IMG="$IMG" bash -euo pipefail -c {script} > {stdout} 2> {stderr} || status=$?"#,
         clear = clear,
+        local_scratch = u8::from(local_scratch),
         dir = guest_quote(&run.dir.to_string_lossy()),
         image = guest_quote(image),
         script = guest_quote(script),
