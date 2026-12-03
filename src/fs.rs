@@ -2861,7 +2861,9 @@ impl Filesystem {
         if from >= end {
             return Ok(());
         }
-        // Whole blocks, the last one ending where the file does.
+        // Whole blocks, the last one ending where the file does. This is
+        // the range `read_extents` is given, so the two items it checks
+        // before a range are counted from `wide_from`, not from `from`.
         let bs = v.block_size();
         let first = from / bs;
         let (wide_from, wide_end) = (
@@ -3036,9 +3038,19 @@ impl Filesystem {
     /// particular, if an extent three or more items before the range
     /// wrongly runs into it, over the extents in between, the range is
     /// read as if that extent ended where the next one starts, and a gap
-    /// there reads as zeros. Reading from the start of the file to
-    /// the end with one call, as [`Self::read_file`] does, visits every
-    /// item and refuses all of these. Reads in pieces do not.
+    /// there reads as zeros.
+    ///
+    /// Reading from the start of the file to its end with one call, as
+    /// [`Self::read_file`] does, visits every item that starts before the
+    /// end of the file and refuses all of these among them. Reads in
+    /// pieces do not. No read looks at items that start at or past the
+    /// end of the file, such as space preallocated there, so an
+    /// unreadable leaf holding only those can go unread.
+    ///
+    /// A file with fs-verity is read in whole verity blocks, so there the
+    /// range is the one asked for widened to block boundaries, ending no
+    /// later than the file. The two items before it are counted from
+    /// where the widened range starts.
     pub fn read_at(&self, ino: u64, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let inode = self.read_inode(ino)?;
         // Kept from when this went through `read_file`: reading a

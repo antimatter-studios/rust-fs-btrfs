@@ -6,9 +6,10 @@
 - **A range read checks less of the file's metadata.** It checks the extent
   items in the range, the two before it, and the tree blocks that lead to
   them. Damage elsewhere in the file, such as an unreadable or out-of-order
-  leaf, no longer makes it fail. An extent three or more items back that wrongly
-  runs into the range is not seen. Reading the whole file in one call still checks all
-  of them.
+  leaf, no longer makes it fail. An extent three or more items back that
+  wrongly runs into the range is not seen. Reading the whole file in one call
+  still checks every extent that starts before the end of the file. Extents
+  past the end, such as preallocated space, may go unread.
 
 ### Fixed
 
