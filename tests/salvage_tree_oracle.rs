@@ -13,7 +13,7 @@ use fs_btrfs::salvage::{
     best_copy, build_chunk_map, superblock_copies, walk_tree, BlockFault, Layout, RootPointer,
 };
 use fs_btrfs::superblock::Superblock;
-use fs_btrfs_test_support::{copy_sparse, fixture, oracle, temp_path, tree_item_header};
+use fs_btrfs_test_support::{copy_fixture_image, fixture, oracle, temp_path, tree_item_header};
 use fs_core::FileDevice;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -251,7 +251,7 @@ fn scratch_copy(name: &str, tag: &str) -> PathBuf {
     let dir = PathBuf::from(temp_path!("salvage-tree-{tag}"));
     std::fs::create_dir_all(&dir).expect("create the scratch directory");
     let image = dir.join(name);
-    copy_sparse(fixture(name), &image).expect("copy the fixture");
+    copy_fixture_image(fixture(name), &image).expect("copy the fixture");
     image
 }
 

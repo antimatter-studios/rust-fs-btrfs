@@ -20,7 +20,7 @@ use fs_btrfs::inode::INODE_ITEM_KEY;
 use fs_btrfs::log_tree::DIR_LOG_INDEX_KEY;
 use fs_btrfs::tree_write::{build_leaf, stamp_checksum, BlockIdentity, LeafItem};
 use fs_btrfs::Error;
-use fs_btrfs_test_support::{copy_sparse, fixture, sha256_file, temp_path};
+use fs_btrfs_test_support::{copy_fixture_image, fixture, sha256_file, temp_path};
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -43,7 +43,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(tag: &str) -> Scratch {
         let scratch = Scratch(PathBuf::from(temp_path!("removed-extref-{tag}.img")));
-        copy_sparse(fixture(FIXTURE), &scratch.0).expect("copy the fixture to scratch");
+        copy_fixture_image(fixture(FIXTURE), &scratch.0).expect("copy the fixture to scratch");
         scratch
     }
 }

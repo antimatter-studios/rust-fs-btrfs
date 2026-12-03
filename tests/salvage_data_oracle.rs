@@ -12,7 +12,7 @@ use fs_btrfs::salvage::{
     best_copy, build_chunk_map, collect_inodes, copy_file, read_root_items, root_tree_candidates,
     superblock_copies, CsumTree, DataFault, ExtentType, InodeScan, Layout,
 };
-use fs_btrfs_test_support::{copy_sparse, fixture, oracle, temp_path};
+use fs_btrfs_test_support::{copy_fixture_image, fixture, oracle, temp_path};
 use fs_core::FileDevice;
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
@@ -139,7 +139,7 @@ fn damaged_data(name: &str, tag: &str, compressed: bool) -> (PathBuf, u64) {
     let dir = PathBuf::from(temp_path!("salvage-data-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     let image = dir.join(name);
-    copy_sparse(fixture(name), &image).unwrap();
+    copy_fixture_image(fixture(name), &image).unwrap();
     let volume = open(&image);
     let extent = volume
         .scan

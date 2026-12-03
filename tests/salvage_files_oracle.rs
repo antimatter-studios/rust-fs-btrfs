@@ -13,7 +13,9 @@ use fs_btrfs::salvage::{
     best_copy, build_chunk_map, collect_inodes, copy_file, read_root_items, root_tree_candidates,
     superblock_copies, walk_tree, InodeScan, Layout, RootPointer,
 };
-use fs_btrfs_test_support::{copy_sparse, fixture, oracle, sha256_file, sha256_hex, temp_path};
+use fs_btrfs_test_support::{
+    copy_fixture_image, fixture, oracle, sha256_file, sha256_hex, temp_path,
+};
 use fs_core::FileDevice;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -169,7 +171,7 @@ fn with_a_broken_leaf_salvage_recovers_at_least_what_restore_does() {
     let name = "btrfs-deep4k.img";
     let dir = scratch("broken-leaf");
     let image = dir.join(name);
-    copy_sparse(fixture(name), &image).unwrap();
+    copy_fixture_image(fixture(name), &image).unwrap();
 
     let device = FileDevice::open(&image).unwrap();
     let (layout, fs, scan) = gathered(&device);

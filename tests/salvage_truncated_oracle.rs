@@ -12,7 +12,9 @@ use fs_btrfs::salvage::{
     best_copy, build_chunk_map, collect_inodes, copy_file, read_root_items, root_tree_candidates,
     superblock_copies, BlockFault, CopyVerdict, CsumTree, InodeScan, Layout,
 };
-use fs_btrfs_test_support::{copy_sparse, fixture, oracle, sha256_file, sha256_hex, temp_path};
+use fs_btrfs_test_support::{
+    copy_fixture_image, fixture, oracle, sha256_file, sha256_hex, temp_path,
+};
 use fs_core::FileDevice;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -124,7 +126,7 @@ fn truncated(tag: &str, length: u64) -> (PathBuf, PathBuf) {
     let dir = PathBuf::from(temp_path!("salvage-truncated-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     let image = dir.join("comp-zstd.img");
-    copy_sparse(fixture("btrfs-comp-zstd.img"), &image).unwrap();
+    copy_fixture_image(fixture("btrfs-comp-zstd.img"), &image).unwrap();
     OpenOptions::new()
         .write(true)
         .open(&image)

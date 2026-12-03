@@ -287,9 +287,9 @@ while IFS= read -r -d '' image; do
         exit 1
     fi
     mkdir -p "$(dirname "$DISKS/$rel")"
-    # GNU and BSD dd both preserve zero-filled runs as holes. Spell the
-    # block size in bytes so it has the same meaning on either userland.
-    dd if="$image" of="$DISKS/$rel.partial" bs=1048576 conv=sparse status=none
+    # Use large reads but detect zero runs at 4 KiB granularity. A small
+    # amount of metadata should not make a whole MiB of zeros get written.
+    dd if="$image" of="$DISKS/$rel.partial" ibs=1048576 obs=4096 conv=sparse status=none
     mv -f "$DISKS/$rel.partial" "$DISKS/$rel"
     rm -f "$image"
     built=$((built + 1))

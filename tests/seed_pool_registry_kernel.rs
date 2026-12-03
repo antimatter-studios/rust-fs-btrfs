@@ -6,7 +6,8 @@
 //! test adds guest work beside them (#822).
 
 use fs_btrfs_test_support::{
-    copy_sparse, fixture, guest_kernel_pool_check, guest_kernel_pool_read, guest_quote, temp_path,
+    copy_fixture_image, fixture, guest_kernel_pool_check, guest_kernel_pool_read, guest_quote,
+    temp_path,
 };
 
 #[test]
@@ -17,7 +18,7 @@ fn pool_check_waits_for_kernel_readback_using_the_same_device_identities() {
     let seed = std::path::PathBuf::from(temp_path!("seed-registry-seed.img"));
     let sprout = std::path::PathBuf::from(temp_path!("seed-registry-sprout.img"));
     for (name, copy) in [("btrfs-seed.img", &seed), ("btrfs-sprout.img", &sprout)] {
-        copy_sparse(fixture(&format!("seed/{name}")), copy).unwrap();
+        copy_fixture_image(fixture(&format!("seed/{name}")), copy).unwrap();
     }
     let ready = std::path::PathBuf::from(temp_path!("seed-registry.ready"));
     let release = std::path::PathBuf::from(temp_path!("seed-registry.release"));

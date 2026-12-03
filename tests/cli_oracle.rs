@@ -11,7 +11,7 @@
 //!   the test cannot share a misreading with the code it checks.
 
 use crate::cli_support::*;
-use fs_btrfs_test_support::copy_sparse;
+use fs_btrfs_test_support::copy_fixture_image;
 use fs_btrfs_test_support::{dump_super, dump_tree, fixture, oracle};
 use std::path::Path;
 
@@ -85,7 +85,7 @@ fn get_agrees_with_dump_super() {
 /// A scratch copy of the CLI volume.
 fn scratch_copy(tag: &str) -> std::path::PathBuf {
     let copy = scratch_dir(tag).join("btrfs-cli.img");
-    copy_sparse(fixture("cli/btrfs-cli.img"), &copy).expect("copy the fixture");
+    copy_fixture_image(fixture("cli/btrfs-cli.img"), &copy).expect("copy the fixture");
     copy
 }
 

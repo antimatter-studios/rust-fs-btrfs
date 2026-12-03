@@ -1,6 +1,8 @@
 //! Shared export compared with files and digests made by the Linux kernel.
 use crate::cli_support::*;
-use fs_btrfs_test_support::{assert_btrfs_check_clean, dump_tree, guest_kernel_write_ok, oracle};
+use fs_btrfs_test_support::{
+    assert_btrfs_check_clean, copy_sparse_at, dump_tree, guest_kernel_write_ok, oracle,
+};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
@@ -123,11 +125,7 @@ fn empty_multichunk_and_subvolume_exports_equal_the_kernel_digests() {
     }
     // A partition inside a larger image must use the same positioned source.
     let embedded = outdir.join("embedded.img");
-    let mut file = std::fs::File::create(&embedded).unwrap();
-    file.set_len(4096).unwrap();
-    use std::io::{Seek, SeekFrom};
-    file.seek(SeekFrom::Start(4096)).unwrap();
-    std::io::copy(&mut std::fs::File::open(&image).unwrap(), &mut file).unwrap();
+    copy_sparse_at(&image, &embedded, 4096).unwrap();
     let dest = outdir.join("offset");
     ok(tool("fs.btrfs")
         .arg(&embedded)

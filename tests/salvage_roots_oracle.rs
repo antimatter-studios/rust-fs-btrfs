@@ -11,7 +11,7 @@ use fs_btrfs::salvage::{
     best_copy, build_chunk_map, metadata_ranges, read_root_items, root_tree_candidates,
     scan_tree_blocks, superblock_copies, Layout, RootItem, RootPointer, RootSource,
 };
-use fs_btrfs_test_support::{copy_sparse, fixture, oracle, temp_path};
+use fs_btrfs_test_support::{copy_fixture_image, fixture, oracle, temp_path};
 use fs_core::FileDevice;
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
@@ -199,7 +199,7 @@ fn with_the_current_root_tree_zeroed_a_backup_root_tree_still_leads() {
     let dir = PathBuf::from(temp_path!("salvage-roots-zeroed"));
     std::fs::create_dir_all(&dir).unwrap();
     let image = dir.join("rich.img");
-    copy_sparse(fixture("btrfs-rich.img"), &image).unwrap();
+    copy_fixture_image(fixture("btrfs-rich.img"), &image).unwrap();
 
     let (_, layout, copies) = open(&image);
     let current: RootPointer = root_tree_candidates(&copies)[0].tree_root;

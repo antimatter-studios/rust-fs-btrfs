@@ -8,7 +8,7 @@
 //! `layers_oracle.rs`'s, against btrfs-progs.
 
 use fs_btrfs::layers::BtrfsVolume;
-use fs_btrfs_test_support::{copy_sparse, fixture, temp_path};
+use fs_btrfs_test_support::{copy_fixture_image, fixture, temp_path};
 use fs_core::layers::conformance::{self, Limits};
 use fs_core::layers::OpenVolume;
 use fs_core::FileDevice;
@@ -58,7 +58,7 @@ fn scratch(name: &str, tag: &str) -> PathBuf {
     let dir = PathBuf::from(temp_path!("layers-conformance-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     let image = dir.join(name);
-    copy_sparse(fixture(name), &image).unwrap();
+    copy_fixture_image(fixture(name), &image).unwrap();
     image
 }
 

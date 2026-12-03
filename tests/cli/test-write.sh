@@ -21,14 +21,8 @@ sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
 }
 
-# sparse_copy FROM TO
-sparse_copy() {
-    dd if="$1" of="$2" bs=1048576 conv=sparse status=none 2>/dev/null ||
-        dd if="$1" of="$2" bs=1048576 conv=sparse 2>/dev/null
-}
-
 img="$SANDBOX/write.img"
-sparse_copy "$src" "$img"
+fixture_copy "$src" "$img"
 size="$(awk -F'\t' '$2 == "/nocow/data.bin" { print $3 }' "$manifest")"
 check "the manifest gives /nocow/data.bin a size ($size)" test -n "$size"
 
@@ -96,7 +90,7 @@ check "read /hello.txt is what was written" \
 # Names (#262): each verb commits one transaction; tests/namespace_kernel.rs
 # has btrfs check and the kernel judge the same changes through the C ABI.
 names="$SANDBOX/names.img"
-sparse_copy "$src" "$names"
+fixture_copy "$src" "$names"
 name_ok() {
     local status=0
     fs.btrfs "$names" "$@" >"$SANDBOX/n.json" 2>"$SANDBOX/n.err" || status=$?
@@ -147,7 +141,7 @@ jq_check "the file holding data is gone" 'all(.[]; .name != "random.bin")' "$SAN
 # tests/cli_mkdir_kernel.rs has btrfs check and the kernel judge the chains,
 # and the kernel's own mkdir -p the refusals.
 parents="$SANDBOX/parents.img"
-sparse_copy "$src" "$parents"
+fixture_copy "$src" "$parents"
 sparse_copy "$parents" "$SANDBOX/before-p.img"
 status=0
 fs.btrfs "$parents" mkdir /m1/m2 >"$SANDBOX/p.out" 2>"$SANDBOX/p.err" || status=$?
@@ -244,8 +238,7 @@ p_refused 3 "subvolume" /new/../vol/x
 # --offset is where the filesystem starts: a MiB of zeros before it is
 # never touched.
 off="$SANDBOX/offset.img"
-dd if="$src" of="$off" bs=1048576 seek=1 conv=sparse status=none 2>/dev/null ||
-    dd if="$src" of="$off" bs=1048576 seek=1 conv=sparse 2>/dev/null
+sparse_copy "$src" "$off" 1
 status=0
 fs.btrfs --offset 1048576 "$off" mkdir -p /o1/o2 >/dev/null 2>"$SANDBOX/o.err" || status=$?
 check "mkdir -p with --offset exits 0, not $status ($(cat "$SANDBOX/o.err"))" test "$status" -eq 0

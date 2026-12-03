@@ -41,11 +41,11 @@
 use fs_btrfs::chunk::DiskKey;
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs::scrub::ScrubTarget;
-use fs_btrfs_test_support::copy_sparse;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, fixture, guest_kernel_pool_read, guest_kernel_read_ok, le64,
     sha256_hex, temp_path,
 };
+use fs_btrfs_test_support::{copy_fixture_image, copy_sparse};
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -65,7 +65,7 @@ impl Scratch {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        copy_sparse(fixture("scrub/btrfs-scrub.img"), dir.join("fs.img"))
+        copy_fixture_image(fixture("scrub/btrfs-scrub.img"), dir.join("fs.img"))
             .expect("copying the scrub fixture");
         Self(dir)
     }

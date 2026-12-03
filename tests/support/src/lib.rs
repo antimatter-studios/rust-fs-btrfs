@@ -187,6 +187,31 @@ macro_rules! temp_path {
     };
 }
 
+/// Make a private working copy of a settled fixture. Share extents on Linux
+/// where possible, then fall back to a sparse copy. Use [`copy_sparse`] for
+/// a freshly modified image: FICLONE can force its dirty pages to disk.
+pub fn copy_fixture_image(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    let source = fs::File::open(from)?;
+    let len = source.metadata()?.len();
+    let target = fs::File::create(to)?;
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "sparc", target_arch = "sparc64"))
+    ))]
+    match rustix::fs::ioctl_ficlone(&target, &source) {
+        Ok(()) => return Ok(()),
+        Err(
+            rustix::io::Errno::OPNOTSUPP
+            | rustix::io::Errno::NOTTY
+            | rustix::io::Errno::XDEV
+            | rustix::io::Errno::INVAL
+            | rustix::io::Errno::NOSYS,
+        ) => target.set_len(0)?,
+        Err(error) => return Err(error.into()),
+    }
+    copy_sparse_contents(source, target, 0, len)
+}
+
 /// Copy `from` to `to`, leaving a hole wherever `from` reads as zeros.
 ///
 /// `std::fs::copy` on Linux writes a sparse file out in full: a fixture holding
@@ -194,24 +219,40 @@ macro_rules! temp_path {
 /// same bytes as its source, which is all a checker or a mount can see.
 /// `tests/scripts/fixture-copies-sparse.sh` holds the suite to this.
 pub fn copy_sparse(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    copy_sparse_at(from, to, 0)
+}
+
+/// Copy the image at `offset` in a new or truncated file with a zero-filled prefix.
+pub fn copy_sparse_at(from: impl AsRef<Path>, to: impl AsRef<Path>, offset: u64) -> io::Result<()> {
+    let source = fs::File::open(from)?;
+    let len = source.metadata()?.len();
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "image end overflows u64"))?;
+    copy_sparse_contents(source, fs::File::create(to)?, offset, end)
+}
+
+fn copy_sparse_contents(
+    mut source: fs::File,
+    target: fs::File,
+    offset: u64,
+    end: u64,
+) -> io::Result<()> {
     const BLOCK: usize = 4096;
-    let mut source = fs::File::open(from)?;
-    let target = fs::File::create(to)?;
-    target.set_len(source.metadata()?.len())?;
+    target.set_len(end)?;
     let mut buffer = vec![0u8; 1 << 20];
-    let mut at = 0u64;
-    loop {
-        let read = source.read(&mut buffer)?;
-        if read == 0 {
-            return Ok(());
-        }
-        for (index, block) in buffer[..read].chunks(BLOCK).enumerate() {
+    let mut at = offset;
+    while at < end {
+        let count = (end - at).min(buffer.len() as u64) as usize;
+        source.read_exact(&mut buffer[..count])?;
+        for (index, block) in buffer[..count].chunks(BLOCK).enumerate() {
             if block.iter().any(|&byte| byte != 0) {
                 target.write_all_at(block, at + (index * BLOCK) as u64)?;
             }
         }
-        at += read as u64;
+        at += count as u64;
     }
+    Ok(())
 }
 
 /// An image file in the scratch directory, removed when it drops,
