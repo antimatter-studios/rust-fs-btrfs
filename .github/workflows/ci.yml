@@ -146,6 +146,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -186,6 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         # Pinned (CHORE_VERSION) and checked against the release's
@@ -299,6 +301,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -386,6 +389,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -451,6 +455,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       # What this runner started with: about one job in fifty gets 14 GB where
       # the rest get 86 GB (#731). The tiers each record what they use after it.
@@ -616,6 +621,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -717,6 +723,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -794,6 +801,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -881,6 +889,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -987,6 +996,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
@@ -1027,7 +1037,8 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Ensure build packages
-        run: bash scripts/ci-ensure-build-packages.sh
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-build-packages.sh jq
       - name: Every job ran and succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}

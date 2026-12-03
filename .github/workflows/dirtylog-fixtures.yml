@@ -44,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh

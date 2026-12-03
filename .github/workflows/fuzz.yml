@@ -56,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
 
       # Nightly, not the pin in rust-toolchain.toml. cargo-fuzz needs

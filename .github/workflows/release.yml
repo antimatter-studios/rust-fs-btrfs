@@ -45,6 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
 
       - name: install chore
@@ -193,6 +194,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
 
       - name: clone rust-fs-core sibling
