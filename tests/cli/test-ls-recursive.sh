@@ -13,7 +13,7 @@ for file in /a/b/c/deep /a/f /z; do
     fs.btrfs "$img" create "$file" >/dev/null 2>&1
     check "create $file exits 0" test $? -eq 0
 done
-cp "$img" "$SANDBOX/before.img"
+sparse_copy "$img" "$SANDBOX/before.img"
 order='["/a","/a/b","/a/b/c","/a/b/c/deep","/a/f","/z"]'
 fs.btrfs "$img" ls --recursive / >"$SANDBOX/tree.json" 2>"$SANDBOX/tree.err"
 check "recursive ls exits 0" test $? -eq 0
@@ -72,7 +72,7 @@ fs.btrfs "$img" ls -R /missing >"$SANDBOX/missing.out" 2>"$SANDBOX/missing.err"
 check "missing start exits 1" test $? -eq 1
 check "missing start has no report" test ! -s "$SANDBOX/missing.out"
 jq_check "missing start is the not_found kind" '.code==1 and .kind=="not_found"' "$SANDBOX/missing.err"
-{ head -c 1048576 /dev/zero; cat "$img"; } >"$SANDBOX/offset.img"
+sparse_copy "$img" "$SANDBOX/offset.img" 1
 fs.btrfs --offset 1048576 "$SANDBOX/offset.img" ls -R / >"$SANDBOX/offset.json" 2>/dev/null
 check "offset walk succeeds" test $? -eq 0
 check "offset keeps the listing" cmp -s "$SANDBOX/tree.json" "$SANDBOX/offset.json"

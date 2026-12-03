@@ -39,6 +39,24 @@ jq_check() {
     fi
 }
 
+# sparse_copy FROM TO [OFFSET_MIB]
+# Read in large batches and skip zero-filled 4 KiB output blocks.
+sparse_copy() {
+    local seek_blocks=$(( ${3:-0} * 256 ))
+    : >"$2" || return
+    dd if="$1" of="$2" ibs=1048576 obs=4096 seek="$seek_blocks" conv=sparse status=none 2>/dev/null ||
+        dd if="$1" of="$2" ibs=1048576 obs=4096 seek="$seek_blocks" conv=sparse 2>/dev/null
+}
+
+# Only for fixture inputs. Cloning a dirty working image can force it to disk.
+fixture_copy() {
+    if cp --reflink=always -- "$1" "$2" 2>/dev/null; then
+        chmod u+rw -- "$2"
+    else
+        sparse_copy "$1" "$2"
+    fi
+}
+
 mkdir -p "$REPO/tmp"
 SANDBOX="$(mktemp -d "$REPO/tmp/cli-$NAME.XXXXXX")"
 trap 'rm -rf "$SANDBOX"' EXIT HUP INT TERM

@@ -45,9 +45,7 @@ fn pattern(len: usize, seed: u32) -> Vec<u8> {
 /// data block group, which the out-of-space test fills.
 fn volume(tag: &str) -> PathBuf {
     let img = scratch_dir(tag).join("import.img");
-    ok(tool("mkfs.btrfs")
-        .args(["-q", "--text", "--size", "128M"])
-        .arg(&img));
+    copy_empty_128_mib_volume(&img);
     img
 }
 

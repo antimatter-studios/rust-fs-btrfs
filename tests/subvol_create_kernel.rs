@@ -93,7 +93,7 @@ fn a_created_subvolume_is_one_the_kernel_lists_and_uses() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create the scratch directory");
     let image = dir.join("btrfs-subvol.img");
-    fs_btrfs_test_support::copy_sparse(fixture("btrfs-subvol.img"), &image)
+    fs_btrfs_test_support::copy_fixture_image(fixture("btrfs-subvol.img"), &image)
         .expect("copy the fixture");
 
     let (made, nested) = {

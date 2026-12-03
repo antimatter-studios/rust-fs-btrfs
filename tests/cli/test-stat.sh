@@ -16,7 +16,7 @@ check "ln -s f /link exits 0" test $? -eq 0
 raw=$'/raw-\xff'
 fs.btrfs "$img" create "$raw" >/dev/null 2>&1
 check "create a non-UTF-8 path exits 0" test $? -eq 0
-cp "$img" "$SANDBOX/before.img"
+sparse_copy "$img" "$SANDBOX/before.img"
 
 shared='["path","inode","type","mode","uid","gid","nlink","size","allocated_bytes","atime","atime_nsec","mtime","mtime_nsec","ctime","ctime_nsec","btime","btime_nsec"]'
 typed='(.path|type)=="string" and (.inode|type)=="number" and (.type|type)=="string"
@@ -61,8 +61,7 @@ fs.btrfs "$img" stat "$raw" >"$SANDBOX/raw.json" 2>/dev/null
 check "stat resolves a non-UTF-8 path" test $? -eq 0
 jq_check "stat keeps the exact path bytes" '.path_hex == "2f7261772dff" and .type == "file"' "$SANDBOX/raw.json"
 
-dd if=/dev/zero of="$SANDBOX/offset.img" bs=1048576 count=1 2>/dev/null
-cat "$img" >>"$SANDBOX/offset.img"
+sparse_copy "$img" "$SANDBOX/offset.img" 1
 fs.btrfs --offset 1048576 "$SANDBOX/offset.img" stat /f >"$SANDBOX/offset.json" 2>/dev/null
 check "stat --offset resolves within the filesystem" test $? -eq 0
 check "stat --offset reports the same metadata" cmp -s "$SANDBOX/f.json" "$SANDBOX/offset.json"

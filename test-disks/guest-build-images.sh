@@ -311,7 +311,7 @@ build_populated() {
         note "filling btrfs-$name with $count files"
         # xargs -P keeps this to seconds rather than minutes.
         seq 1 "$count" | xargs -P4 -I{} sh -c "echo {} > $MNT/many/f{}.txt"
-        sync
+        sync -f "$MNT"
         umount "$MNT"
 
         # The reason this fixture exists, checked rather than assumed: a
@@ -993,7 +993,7 @@ build_commit() {
             # One file per commit, so each transaction has something to
             # write and the fs tree genuinely changes.
             echo "commit $n" > "$MNT/file-$n.txt"
-            sync
+            sync -f "$MNT"
             # Unmounted rather than only synced: a mounted filesystem's
             # superblock on disk lags what is in memory, and the point
             # here is what a committed superblock looks like.
@@ -1135,7 +1135,7 @@ build_split() {
                 name="f$i"
             fi
             echo "$i" > "$MNT/$name"
-            sync
+            sync -f "$MNT"
             umount "$MNT"
 
             now=$(btrfs inspect-internal dump-tree -t 5 "$work" 2>/dev/null | grep -c '^leaf ' || true)

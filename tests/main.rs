@@ -164,6 +164,7 @@ mod suite {
     mod simple_quota_oracle;
     mod snapshot_shared_write;
     mod space_cache_v1_kernel;
+    mod sparse_image_copy;
     mod split_oracle;
     mod stale_top_level_write_contract;
     mod subvol_cow_write_kernel;

@@ -193,6 +193,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "fs-btrfs-test-support"
 version = "0.0.0"
 dependencies = [
+ "rustix",
  "sha2",
 ]
 

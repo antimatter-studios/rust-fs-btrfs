@@ -86,5 +86,7 @@ started=$(date +%s)
 sampler=$!
 trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" || true' EXIT
 
-bash scripts/guest-scratch.sh /repo scripts/test.sh --locked --profile test "$@"
+# Split out the same CLI tests as the native suite. Their file saves are
+# incidental to their assertions. The crash and oracle tests run normally.
+FS_BTRFS_TEST_NOSYNC=1 bash scripts/guest-scratch.sh /repo scripts/test.sh --locked --profile test "$@"
 echo "== in-guest suite: $(( $(date +%s) - started ))s"

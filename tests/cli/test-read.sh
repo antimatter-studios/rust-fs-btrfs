@@ -141,8 +141,7 @@ else
 fi
 
 # --- --offset: the volume 1 MiB into a whole-disk image ----------------
-dd if="$img" of="$SANDBOX/whole.img" bs=1048576 seek=1 conv=sparse,notrunc status=none 2>/dev/null ||
-    dd if="$img" of="$SANDBOX/whole.img" bs=1048576 seek=1 conv=sparse,notrunc 2>/dev/null
+sparse_copy "$img" "$SANDBOX/whole.img" 1
 fs.btrfs "$SANDBOX/whole.img" --offset 1048576 get label --text >"$SANDBOX/off.txt" 2>"$SANDBOX/off.err"
 check "--offset 1048576 finds the volume ($(cat "$SANDBOX/off.err"))" test "$(cat "$SANDBOX/off.txt")" = CLITEST
 want="$(awk -F'\t' '$2 == "/dir/sub/deep.txt" { print $4 }' "$manifest")"
@@ -188,8 +187,7 @@ refused1 "a truncated image" "Btrfs" "$SANDBOX/cut.img" get
 # A superblock whose magic is gone from every copy: no volume, and no
 # bytes from it. The primary is at 64 KiB and the first mirror at 64 MiB;
 # a 512 MiB volume has no copy at 256 GiB.
-dd if="$img" of="$SANDBOX/nomagic.img" bs=1048576 conv=sparse,notrunc status=none 2>/dev/null ||
-    dd if="$img" of="$SANDBOX/nomagic.img" bs=1048576 conv=sparse,notrunc 2>/dev/null
+sparse_copy "$img" "$SANDBOX/nomagic.img"
 for at in $((65536 + 64)) $((67108864 + 64)); do
     printf 'XXXXXXXX' | dd of="$SANDBOX/nomagic.img" bs=1 seek="$at" conv=notrunc status=none 2>/dev/null ||
         printf 'XXXXXXXX' | dd of="$SANDBOX/nomagic.img" bs=1 seek="$at" conv=notrunc 2>/dev/null

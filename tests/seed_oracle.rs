@@ -19,7 +19,7 @@
 #![allow(deprecated)]
 
 use fs_btrfs::fs::Filesystem;
-use fs_btrfs_test_support::copy_sparse;
+use fs_btrfs_test_support::{copy_fixture_image, copy_sparse};
 use fs_btrfs_test_support::{
     fixture, guest_kernel_pool_check, guest_kernel_pool_read, sha256_hex, temp_path,
 };
@@ -138,7 +138,7 @@ fn the_sprouted_filesystem_given_for_writing_is_refused_naming_the_seed() {
     let fixture_seed = fs_btrfs_test_support::sha256_file(fixture("seed/btrfs-seed.img")).unwrap();
     for (tag, seed_first) in [("seed-first", true), ("sprout-first", false)] {
         let seed_path = std::path::PathBuf::from(temp_path!("seed-rw-{tag}-btrfs-seed.img"));
-        copy_sparse(fixture("seed/btrfs-seed.img"), &seed_path).expect("copying the seed");
+        copy_fixture_image(fixture("seed/btrfs-seed.img"), &seed_path).expect("copying the seed");
         let seed = Arc::new(FileDevice::open_rw(&seed_path).expect("open the seed copy"))
             as Arc<dyn BlockDevice>;
         let sprout = writable_copy("btrfs-sprout.img", tag);
@@ -161,7 +161,7 @@ fn the_sprouted_filesystem_given_for_writing_is_refused_naming_the_seed() {
 #[test]
 fn an_unrelated_device_given_for_writing_is_still_another_filesystem() {
     let default = std::path::PathBuf::from(temp_path!("seed-unrelated-btrfs-default.img"));
-    copy_sparse(fixture("btrfs-default.img"), &default).expect("copying btrfs-default.img");
+    copy_fixture_image(fixture("btrfs-default.img"), &default).expect("copying btrfs-default.img");
     let other = Arc::new(FileDevice::open_rw(&default).expect("open")) as Arc<dyn BlockDevice>;
     match Filesystem::mount_pool_rw(vec![other, writable_copy("btrfs-sprout.img", "unrelated")]) {
         Ok(_) => panic!("an unrelated filesystem's device was accepted beside the sprout"),
@@ -179,7 +179,7 @@ fn new_data_and_tree_blocks_land_only_on_the_sprout() {
         ("btrfs-seed.img", &seed_path),
         ("btrfs-sprout.img", &sprout_path),
     ] {
-        copy_sparse(fixture(&format!("seed/{name}")), copy).expect("copy the member");
+        copy_fixture_image(fixture(&format!("seed/{name}")), copy).expect("copy the member");
     }
     let before = fs_btrfs_test_support::sha256_file(&seed_path).unwrap();
     let seed = Arc::new(FileDevice::open_rw(&seed_path).unwrap()) as Arc<dyn BlockDevice>;
@@ -289,7 +289,7 @@ fn a_subvolume_handle_on_the_sprouted_pool_keeps_writing_with_the_seed() {
         ("btrfs-seed.img", &seed_path),
         ("btrfs-sprout.img", &sprout_path),
     ] {
-        copy_sparse(fixture(&format!("seed/{name}")), copy).expect("copy the member");
+        copy_fixture_image(fixture(&format!("seed/{name}")), copy).expect("copy the member");
     }
     let before = fs_btrfs_test_support::sha256_file(&seed_path).unwrap();
     let seed = Arc::new(FileDevice::open_rw(&seed_path).unwrap()) as Arc<dyn BlockDevice>;
@@ -363,7 +363,7 @@ fn a_file_that_lives_on_the_seed_is_overwritten_onto_the_sprout() {
         ("btrfs-seed.img", &seed_path),
         ("btrfs-sprout.img", &sprout_path),
     ] {
-        copy_sparse(fixture(&format!("seed/{name}")), copy).expect("copy the member");
+        copy_fixture_image(fixture(&format!("seed/{name}")), copy).expect("copy the member");
     }
     let before = fs_btrfs_test_support::sha256_file(&seed_path).unwrap();
     let seed = Arc::new(FileDevice::open_rw(&seed_path).unwrap()) as Arc<dyn BlockDevice>;

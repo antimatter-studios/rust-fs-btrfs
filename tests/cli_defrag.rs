@@ -37,9 +37,7 @@ fn mount_rw(img: &Path) -> Filesystem {
 /// `dir`.
 fn volume(tag: &str) -> PathBuf {
     let img = scratch_dir(tag).join("defrag.img");
-    ok(tool("mkfs.btrfs")
-        .args(["-q", "--text", "--size", "128M"])
-        .arg(&img));
+    copy_empty_128_mib_volume(&img);
     let mut fs = mount_rw(&img);
     let root = fs.lookup_path("/").unwrap().ino;
     let frag = fs.create(root, b"frag", 0o644, 0, 0).unwrap();

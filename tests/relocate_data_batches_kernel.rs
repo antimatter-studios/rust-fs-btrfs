@@ -117,12 +117,15 @@ fn a_data_group_of_more_extents_than_one_batch_is_relocated_and_the_kernel_reads
     let scratch = Scratch::new("relocate-data-batches");
     let image = scratch.image();
 
+    // Separate files give the group separate extents. Commit all their
+    // writes together before checking the layout and relocating it.
     let wrote = guest_kernel_write_ok(
         &image.to_string_lossy(),
         "write more files than one batch moves",
         &format!(
             "cd \"$MNT\"\n\
-             for i in $(seq 1 {FILES}); do head -c 8192 /dev/urandom > f$i; sync; done\n\
+             for i in $(seq 1 {FILES}); do head -c 8192 /dev/urandom > f$i; done\n\
+             sync -f \"$MNT\"\n\
              {MANIFEST}"
         ),
     );

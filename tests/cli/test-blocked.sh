@@ -60,8 +60,7 @@ if [ ! -s "$src" ]; then
     finish
 fi
 img="$SANDBOX/positioned-write.img"
-dd if="$src" of="$img" bs=1048576 conv=sparse status=none 2>/dev/null ||
-    dd if="$src" of="$img" bs=1048576 conv=sparse 2>/dev/null
+fixture_copy "$src" "$img"
 refused 3 write --at 0 /f -- "not implemented: positioned write"
 check "write --at 0 leaves the image byte-identical" cmp -s "$src" "$img"
 refused 3 --offset 1048576 write --at 17 /nocow/data.bin -- "positioned write"

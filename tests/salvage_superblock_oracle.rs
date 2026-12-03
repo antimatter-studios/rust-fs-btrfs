@@ -11,7 +11,7 @@
 
 use fs_btrfs::salvage::{best_copy, superblock_copies, CopyVerdict, SuperblockCopy};
 use fs_btrfs::super_write::BackupRoots;
-use fs_btrfs_test_support::{copy_sparse, fixture, fixtures_matching, oracle, temp_path};
+use fs_btrfs_test_support::{copy_fixture_image, fixture, fixtures_matching, oracle, temp_path};
 use fs_core::FileDevice;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -207,7 +207,7 @@ fn damaged(tag: &str, damage: &[(u64, &[u8])]) -> PathBuf {
     let dir = PathBuf::from(temp_path!("salvage-superblock-{tag}"));
     std::fs::create_dir_all(&dir).expect("create the scratch directory");
     let image = dir.join("damaged.img");
-    copy_sparse(fixture("btrfs-rich.img"), &image).expect("copy the fixture");
+    copy_fixture_image(fixture("btrfs-rich.img"), &image).expect("copy the fixture");
     let file = OpenOptions::new()
         .write(true)
         .open(&image)
