@@ -45,9 +45,9 @@ fn pattern(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-/// A `size_mib` volume from `mkfs.btrfs`. With `pad_mib`, the kernel
-/// writes that much into a file, allocating data groups for it, and
-/// `fs.btrfs rm` releases the file, so the groups stay and are free.
+/// A `size_mib` volume from `mkfs.btrfs`. The kernel preallocates data
+/// groups for the padding file, then `fs.btrfs rm` frees the file. The
+/// import uses the space in those groups, so the padding needs no payload.
 fn volume(dir: &Path, size_mib: u64, pad_mib: u64) -> PathBuf {
     let image = dir.join("import.img");
     std::fs::File::create(&image)
@@ -66,7 +66,12 @@ fn volume(dir: &Path, size_mib: u64, pad_mib: u64) -> PathBuf {
         guest_kernel_write_ok(
             image.to_str().unwrap(),
             "the kernel grows the volume's data groups",
-            &format!("head -c {pad_mib}M /dev/zero > \"$MNT/pad\"\nsync"),
+            &format!(
+                "fallocate -l {pad_mib}M \"$MNT/pad\"\n\
+                 test \"$(stat -c %b \"$MNT/pad\")\" -ge {pad_sectors}\n\
+                 sync -f \"$MNT\"",
+                pad_sectors = pad_mib * 2048,
+            ),
         );
         ok(tool("fs.btrfs").arg(&image).args(["rm", "/pad"]));
     }
