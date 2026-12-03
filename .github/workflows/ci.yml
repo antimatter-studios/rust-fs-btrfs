@@ -335,8 +335,8 @@ jobs:
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.vm-host.outputs.box-cache-key }}
@@ -421,8 +421,8 @@ jobs:
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.vm-host.outputs.box-cache-key }}
@@ -516,8 +516,8 @@ jobs:
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.vm-host.outputs.box-cache-key }}
@@ -782,11 +782,11 @@ jobs:
         env:
           FLTH_CONFIG: ${{ github.workspace }}/fs-linux-test-harness.debian-13.toml
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}-debian-13
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
       # The tier starts with `scripts/tools.sh --check`, and a self-hosted
       # runner has no ripgrep until this installs it.
       - name: chore tools
