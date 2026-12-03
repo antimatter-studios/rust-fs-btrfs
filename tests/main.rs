@@ -181,6 +181,7 @@ mod suite {
     mod subvol_snapshot_tall_kernel;
     mod subvol_truncate_contract;
     mod subvol_truncate_kernel;
+    mod subvolume_write_tree;
     mod super_flags_refusals;
     mod super_write_oracle;
     mod superblock_mirrors;
