@@ -971,7 +971,7 @@ tasks:
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
-            bash scripts/run-bounded.sh 900 bash "$t"
+            python3 scripts/leaves-no-process.py bash scripts/run-bounded.sh 900 bash "$t"
           done
         '
 

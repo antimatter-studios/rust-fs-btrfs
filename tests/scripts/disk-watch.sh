@@ -48,7 +48,8 @@ esac
 
 # Space lost right at the end, between samples, is still the lowest.
 echo 7000 >"$DISK_WATCH_FREE"
-out="$(DISK_WATCH_INTERVAL=30 watch oracle bash -c 'echo 12 >"$DISK_WATCH_FREE"')"
+# The interval outlasts the command, and the sleep it leaves ends soon after.
+out="$(DISK_WATCH_INTERVAL=5 watch oracle bash -c 'echo 12 >"$DISK_WATCH_FREE"')"
 case "$out" in
     *"12 MB at the lowest, 12 MB after"*) ok "the free space at the end counts towards the lowest" ;;
     *) fail "the end was not counted: '$out'" ;;

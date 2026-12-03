@@ -90,6 +90,8 @@ export FLTH_CONFIG="$SUT/fs-linux-test-harness.toml"
 # The harness's memory admission, at CI's 4 GiB guest, answered by this guard
 # and not by the machine running it.
 export FLTH_SHARED_MEMORY=4G
+# No test here is about the watchdog, which would outlive the test by a minute.
+export FLTH_WATCHDOG=off
 # shellcheck source=../script-support/host-memory.sh
 source "$REPO/tests/script-support/host-memory.sh"
 give_host_memory "$sandbox" 65536
