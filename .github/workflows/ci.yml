@@ -145,9 +145,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -186,9 +185,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         # Pinned (CHORE_VERSION) and checked against the release's
         # checksums: the siblings, the tools and the tests all come
@@ -300,9 +298,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -388,9 +385,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -454,9 +450,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       # What this runner started with: about one job in fifty gets 14 GB where
       # the rest get 86 GB (#731). The tiers each record what they use after it.
       - name: Free disk at the start
@@ -620,9 +615,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -722,9 +716,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -800,9 +793,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -888,9 +880,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -995,9 +986,8 @@ jobs:
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -1031,9 +1021,13 @@ jobs:
     needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, suite-in-vm-gate, suite-in-vm, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci-ensure-build-packages.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Every job ran and succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}

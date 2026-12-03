@@ -55,9 +55,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+      - name: Ensure build packages
+        run: bash scripts/ci-ensure-build-packages.sh
 
       # Nightly, not the pin in rust-toolchain.toml. cargo-fuzz needs
       # `-Z sanitizer`, which stable does not have. The explicit
