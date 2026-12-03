@@ -191,6 +191,12 @@ void fs_btrfs_dir_close(fs_btrfs_dir_iter_t *iter);
  * Bytes read, 0 at end of file, or -1. Holes and preallocated extents
  * read as zeros; a preallocated extent's blocks hold whatever previously
  * occupied them, so returning their contents would disclose it.
+ *
+ * Only the metadata that leads to the range is checked: the extents in it
+ * and the two before it. Damage there is an error, and so are neighbouring
+ * extents among them that overlap. Damage elsewhere in the file is not seen.
+ * For a file with fs-verity the range is first widened to whole verity
+ * blocks, and the two extents are counted from where that range starts.
  */
 int64_t fs_btrfs_read_file(fs_btrfs_fs_t *fs, const char *path,
                            void *buf, uint64_t offset, uint64_t length);
