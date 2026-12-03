@@ -1050,7 +1050,7 @@ impl<'a> Tree<'a> {
         root: u64,
         visit: &mut dyn FnMut(&DiskKey, &[u8]) -> Result<bool>,
     ) -> Result<()> {
-        self.walk(root, None, &mut WalkState::new(), visit)
+        self.walk(root, None, None, &mut WalkState::new(None), visit)
             .map(|_| ())
     }
 
@@ -1065,8 +1065,33 @@ impl<'a> Tree<'a> {
         start: &DiskKey,
         visit: &mut dyn FnMut(&DiskKey, &[u8]) -> Result<bool>,
     ) -> Result<()> {
-        self.walk(root, Some(start), &mut WalkState::new(), visit)
+        self.walk(root, Some(start), None, &mut WalkState::new(None), visit)
             .map(|_| ())
+    }
+
+    /// Visit keys in `[start, end)`, including the immediate predecessor
+    /// if `start` is absent. The predecessor can describe a file extent
+    /// that starts before the requested bytes and extends into them.
+    ///
+    /// The branch containing the seek key also contains its predecessor
+    /// (if any), because each pointer key is the child's first key.
+    /// Ancestral key bounds keep sibling subtrees disjoint, so cycles and
+    /// repeated blocks are refused without storing a set of visited blocks.
+    pub(crate) fn for_each_extent_window(
+        &self,
+        root: u64,
+        start: &DiskKey,
+        end: &DiskKey,
+        visit: &mut dyn FnMut(&DiskKey, &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        self.walk(
+            root,
+            Some(start),
+            None,
+            &mut WalkState::new(Some(end)),
+            visit,
+        )
+        .map(|_| ())
     }
 
     /// Depth-first, left-to-right walk. Returns `false` once `visit` has
@@ -1079,7 +1104,8 @@ impl<'a> Tree<'a> {
         &self,
         logical: u64,
         start: Option<&DiskKey>,
-        state: &mut WalkState,
+        bounds: Option<(&DiskKey, Option<&DiskKey>)>,
+        state: &mut WalkState<'_>,
         visit: &mut dyn FnMut(&DiskKey, &[u8]) -> Result<bool>,
     ) -> Result<bool> {
         if state.depth >= MAX_LEVEL {
@@ -1102,7 +1128,7 @@ impl<'a> Tree<'a> {
         //
         // This is reached three times during mount, before any user
         // call: the chunk tree, `root_item_target`, and `load_fs_tree`.
-        if !state.seen.insert(logical) {
+        if state.end.is_none() && !state.seen.insert(logical) {
             return Err(bad_block(
                 logical,
                 "block appears twice in one walk — the tree is not a tree",
@@ -1122,10 +1148,36 @@ impl<'a> Tree<'a> {
                 ));
             }
         }
+        if let Some((lower, upper)) = bounds {
+            let (first, last) = match &block.body {
+                Body::Leaf(items) => (items.first().map(|i| &i.key), items.last().map(|i| &i.key)),
+                Body::Node(ptrs) => (ptrs.first().map(|p| &p.key), ptrs.last().map(|p| &p.key)),
+            };
+            if first != Some(lower)
+                || upper
+                    .zip(last)
+                    .is_some_and(|(upper, last)| compare_keys(last, upper) != Ordering::Less)
+            {
+                return Err(bad_block(
+                    logical,
+                    "child keys do not match the parent's key bounds",
+                ));
+            }
+        }
         match &block.body {
             Body::Leaf(items) => {
-                let first = start.map_or(0, |k| leaf_slot(items, k));
+                let first = start.map_or(0, |key| {
+                    let slot = leaf_slot(items, key);
+                    if state.end.is_some() && items.get(slot).is_none_or(|item| item.key != *key) {
+                        slot.saturating_sub(1)
+                    } else {
+                        slot
+                    }
+                });
                 for item in items.iter().skip(first) {
+                    if state.past_end(&item.key) {
+                        return Ok(false);
+                    }
                     let data = block.item_data(item).ok_or_else(|| {
                         bad_block(block.header.bytenr, "item data is out of bounds")
                     })?;
@@ -1143,11 +1195,22 @@ impl<'a> Tree<'a> {
                     .checked_sub(1)
                     .ok_or_else(|| bad_block(logical, "a node at level 0 has children"))?;
                 for (i, ptr) in ptrs.iter().enumerate().skip(first) {
+                    if state.past_end(&ptr.key) {
+                        return Ok(false);
+                    }
                     // Only the subtree the start key lands in needs to be
                     // entered partway; everything to its right is whole.
                     let child_start = if i == first { start } else { None };
+                    let child_bounds = state.end.map(|_| {
+                        let upper = ptrs
+                            .get(i + 1)
+                            .map(|next| &next.key)
+                            .or_else(|| bounds.and_then(|(_, upper)| upper));
+                        (&ptr.key, upper)
+                    });
                     let outer = state.enter(child_level, ptr.generation);
-                    let keep_going = self.walk(ptr.blockptr, child_start, state, visit);
+                    let keep_going =
+                        self.walk(ptr.blockptr, child_start, child_bounds, state, visit);
                     state.leave(outer);
                     if !keep_going? {
                         return Ok(false);
@@ -1161,23 +1224,30 @@ impl<'a> Tree<'a> {
 
 /// What one walk has to remember about itself.
 ///
-/// The blocks it has already visited, how deep it is, and what level the
-/// block it is about to read should be at. See `Tree::walk`.
-struct WalkState {
+/// Tracks depth and the expected level and generation. A range walk
+/// checks child key bounds, while a full walk tracks visited addresses.
+struct WalkState<'a> {
+    end: Option<&'a DiskKey>,
     seen: std::collections::HashSet<u64>,
     depth: u8,
     expected_level: Option<u8>,
     expected_generation: Option<u64>,
 }
 
-impl WalkState {
-    fn new() -> Self {
+impl<'a> WalkState<'a> {
+    fn new(end: Option<&'a DiskKey>) -> Self {
         Self {
+            end,
             seen: std::collections::HashSet::new(),
             depth: 0,
             expected_level: None,
             expected_generation: None,
         }
+    }
+
+    fn past_end(&self, key: &DiskKey) -> bool {
+        self.end
+            .is_some_and(|end| compare_keys(key, end) != Ordering::Less)
     }
 
     /// Step into a child at `level`, written in `generation`, returning
@@ -1660,6 +1730,13 @@ mod tests {
             format!("{err}").contains("generation 10 where the parent said 9"),
             "walk: {err}"
         );
+        let err = tree
+            .for_each_extent_window(ROOT, &key(5, 1, 0), &key(9, 1, 0), &mut |_, _| Ok(true))
+            .unwrap_err();
+        assert!(
+            format!("{err}").contains("generation 10 where the parent said 9"),
+            "range walk: {err}"
+        );
         // The subtree that agrees with its parent still reads.
         tree.descend(ROOT, &key(1, 1, 0))
             .expect("leaf A matches its pointer");
@@ -1876,6 +1953,39 @@ mod tests {
             reads.get(),
             blocks.len()
         );
+    }
+
+    #[test]
+    fn extent_window_seeks_to_the_predecessor_and_stops_before_end() {
+        let blocks = two_level_tree();
+        let read = reader(&blocks);
+        let tree = Tree::new(geom(), &read);
+        let mut keys = Vec::new();
+        tree.for_each_extent_window(ROOT, &key(4, 1, 0), &key(9, 1, 0), &mut |key, _| {
+            keys.push(key.objectid);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(keys, [2, 5]);
+    }
+
+    #[test]
+    fn extent_window_refuses_keys_outside_the_parent_bounds() {
+        let mut blocks = two_level_tree();
+        blocks.insert(
+            LEAF_A,
+            leaf(
+                LEAF_A,
+                objectid::FS_TREE,
+                &[(key(1, 1, 0), vec![1]), (key(5, 1, 0), vec![2])],
+            ),
+        );
+        let read = reader(&blocks);
+        let tree = Tree::new(geom(), &read);
+        let err = tree
+            .for_each_extent_window(ROOT, &key(4, 1, 0), &key(9, 1, 0), &mut |_, _| Ok(true))
+            .unwrap_err();
+        assert!(err.to_string().contains("parent's key bounds"), "{err}");
     }
 
     /// A well-formed tree still walks: the guard is about a block

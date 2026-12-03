@@ -2892,14 +2892,13 @@ impl Filesystem {
     /// `buf` is zeroed first, so a hole and a preallocated extent need
     /// no special case: they are the absence of a copy.
     ///
-    /// Only the extents that overlap the window are read. `read_at`
-    /// used to call `read_file` and slice the result, which meant
-    /// serving a 4 KiB read of a large file by materialising the whole
-    /// of it -- and `inode.size` is a raw `le64`, so "the whole of it"
-    /// was whatever the image claimed.
+    /// Seek to the starting key and check its predecessor when needed.
+    /// Extent items are borrowed from the leaf, and only overlapping
+    /// extents have their file data read.
     fn read_extents(&self, inode: &Inode, from: u64, buf: &mut [u8]) -> Result<()> {
         buf.fill(0);
-        if buf.is_empty() {
+        let want_end = from.saturating_add(buf.len() as u64).min(inode.size);
+        if from >= want_end {
             return Ok(());
         }
         let ino = inode.ino;
@@ -2910,27 +2909,34 @@ impl Filesystem {
         // extent to be told each time that there is nothing there.
         let verify =
             inode.flags & (crate::write::INODE_NODATASUM | crate::write::INODE_NODATACOW) == 0;
-        let want_end = from.saturating_add(buf.len() as u64).min(inode.size);
+        let start = DiskKey {
+            objectid: ino,
+            key_type: EXTENT_DATA_KEY,
+            offset: from,
+        };
+        let end = DiskKey {
+            offset: want_end,
+            ..start
+        };
 
-        for ((objectid, key_type, offset), data) in &self.item_run(ino, EXTENT_DATA_KEY)? {
-            if *objectid != ino || *key_type != EXTENT_DATA_KEY {
-                break;
+        let mut visit = |key: &DiskKey, data: &[u8]| {
+            // A seek between keys can start on another inode or
+            // item type. Only a predecessor in this run can overlap.
+            if key.objectid != ino || key.key_type != EXTENT_DATA_KEY {
+                return Ok(true);
             }
-            let at = *offset;
-            if at >= want_end {
-                break;
-            }
+            let at = key.offset;
             let piece = self.decode_extent(data, ino)?;
             let extent_len = match &piece {
                 Piece::Inline(bytes) => bytes.len() as u64,
-                Piece::Hole | Piece::Preallocated { .. } => continue,
+                Piece::Hole | Piece::Preallocated { .. } => return Ok(true),
                 Piece::Regular { len, .. } | Piece::Compressed { len, .. } => *len,
             };
             // Where this extent and the window overlap, in file offsets.
             let start = at.max(from);
             let end = at.saturating_add(extent_len).min(want_end);
             if end <= start {
-                continue;
+                return Ok(true);
             }
             let take = (end - start) as usize;
             let skip = (start - at) as usize;
@@ -2992,8 +2998,9 @@ impl Filesystem {
                     dst.copy_from_slice(src);
                 }
             }
-        }
-        Ok(())
+            Ok(true)
+        };
+        self.with_fs_tree(|tree, root| tree.for_each_extent_window(root, &start, &end, &mut visit))
     }
 
     /// Read part of a file.
@@ -3571,6 +3578,199 @@ mod fs_and_csum_tree_roots_tests {
 mod tests {
     use super::*;
     use crate::chunk::{block_group, Chunk, Stripe};
+
+    fn range_read_device(opts: &crate::mkfs::Options) -> Arc<fs_core::FileDevice> {
+        let image = fs_btrfs_test_support::scratch_image("range-read", 128 << 20).unwrap();
+        let dev = Arc::new(fs_core::FileDevice::open_rw(image.path()).unwrap());
+        crate::mkfs::format(dev.as_ref(), opts).unwrap();
+        dev
+    }
+
+    #[test]
+    fn range_edges_match_whole_file_bytes() {
+        use crate::btree::test_blocks::key;
+        use crate::compression::Compression;
+        use crate::inode::offsets::{NBYTES, SIZE};
+        use crate::namespace::{now, put_or_delete};
+        use crate::superblock::{incompat::NO_HOLES, offsets::INCOMPAT_FLAGS};
+
+        const SECTOR: usize = 4096;
+        for no_holes in [true, false] {
+            let dev = range_read_device(&Default::default());
+            let mut fs = Filesystem::mount_rw(dev.clone()).unwrap();
+            let dir = fs.root_inode().unwrap().ino;
+            let inline = fs.create(dir, b"inline", 0o644, 0, 0).unwrap();
+            // The writer stores new files out of line, so insert the
+            // representation an existing small file may already use.
+            let inline_bytes = b"inline data";
+            let inline_len = (inline_bytes.len() as u64).to_le_bytes();
+            let generation = fs.next_generation().unwrap();
+            let mut raw = fs.raw_inode(inline).unwrap();
+            raw[SIZE..][..8].copy_from_slice(&inline_len);
+            raw[NBYTES..][..8].copy_from_slice(&inline_len);
+            let mut extent = vec![0; file_extent::INLINE_DATA];
+            extent[file_extent::GENERATION..][..8].copy_from_slice(&generation.to_le_bytes());
+            extent[file_extent::RAM_BYTES..][..8].copy_from_slice(&inline_len);
+            extent[file_extent::TYPE] = EXTENT_INLINE;
+            extent.extend_from_slice(inline_bytes);
+            fs.commit_edits(
+                inline,
+                vec![
+                    put_or_delete(key(inline, INODE_ITEM_KEY, 0), raw),
+                    put_or_delete(key(inline, EXTENT_DATA_KEY, 0), extent),
+                ],
+                generation,
+                now(),
+            )
+            .unwrap();
+            let sparse = fs.create(dir, b"sparse", 0o644, 0, 0).unwrap();
+            let regular: Vec<u8> = (0..2 * SECTOR).map(|i| (i % 251) as u8).collect();
+            let compressed: Vec<u8> = (0..4 * SECTOR).map(|i| (i % 97 + 1) as u8).collect();
+            fs.write(sparse, 0, &regular).unwrap();
+            fs.set_compression(Compression::Zlib);
+            fs.write(sparse, (4 * SECTOR) as u64, &compressed).unwrap();
+            fs.fallocate(sparse, (9 * SECTOR) as u64, SECTOR as u64, false)
+                .unwrap();
+            fs.truncate(sparse, (11 * SECTOR + 13) as u64).unwrap();
+
+            if !no_holes {
+                // Assemble the legacy hole items before changing the flag.
+                // The writer cannot preallocate on a volume with explicit holes.
+                let generation = fs.next_generation().unwrap();
+                let holes = [(2, 2), (8, 1), (10, 2)].map(|(start, count)| {
+                    put_or_delete(
+                        key(sparse, EXTENT_DATA_KEY, (start * SECTOR) as u64),
+                        crate::cow_write::regular_extent_item(
+                            generation,
+                            0,
+                            0,
+                            (count * SECTOR) as u64,
+                            0,
+                        ),
+                    )
+                });
+                fs.commit_edits(sparse, holes.into(), generation, now())
+                    .unwrap();
+                for offset in [65_536, 64 << 20] {
+                    let mut raw = [0; 4096];
+                    dev.read_at(offset, &mut raw).unwrap();
+                    let flags = le64(&raw, INCOMPAT_FLAGS) & !NO_HOLES;
+                    raw[INCOMPAT_FLAGS..][..8].copy_from_slice(&flags.to_le_bytes());
+                    crate::super_write::stamp_checksum(
+                        &mut raw,
+                        crate::superblock::ChecksumType::Crc32c,
+                    );
+                    dev.write_at(offset, &raw).unwrap();
+                }
+            }
+            let fs = Filesystem::open_read_only(dev, NODE_CACHE_BLOCKS).unwrap();
+            assert_eq!(fs.sb.has_no_holes(), no_holes);
+            let file_pieces = fs.item_run(sparse, EXTENT_DATA_KEY).unwrap();
+            assert!(file_pieces
+                .iter()
+                .any(|(_, data)| data[file_extent::COMPRESSION] != 0));
+            assert!(file_pieces
+                .iter()
+                .any(|(_, data)| data[file_extent::TYPE] == EXTENT_PREALLOC));
+            assert_eq!(
+                file_pieces
+                    .iter()
+                    .any(|(_, data)| le64(data, file_extent::DISK_BYTENR) == 0),
+                !no_holes
+            );
+            let inline_item = fs.item((inline, EXTENT_DATA_KEY, 0)).unwrap().unwrap();
+            assert_eq!(inline_item[file_extent::TYPE], EXTENT_INLINE);
+
+            let mut want = vec![0; 11 * SECTOR + 13];
+            want[..2 * SECTOR].copy_from_slice(&regular);
+            want[4 * SECTOR..8 * SECTOR].copy_from_slice(&compressed);
+            for (ino, expected) in [(inline, inline_bytes.as_slice()), (sparse, want.as_slice())] {
+                let whole = fs.read_file(ino).unwrap();
+                assert_eq!(whole, expected);
+                let mut edges = vec![0, 1, whole.len() - 1, whole.len(), whole.len() + 1];
+                for sector in 1..=11 {
+                    let edge = sector * SECTOR;
+                    edges.extend([edge - 1, edge, edge + 1]);
+                }
+                for from in edges {
+                    for len in [0, 1, 2, SECTOR + 3] {
+                        let mut out = vec![0xff; len];
+                        let n = fs.read_at(ino, from as u64, &mut out).unwrap();
+                        let start = from.min(whole.len());
+                        let end = (from + len).min(whole.len());
+                        assert_eq!(n, end - start, "ino {ino}, from {from}, len {len}");
+                        assert_eq!(&out[..n], &whole[start..end]);
+                        assert!(out[n..].iter().all(|&b| b == 0xff));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_range_seeks_into_a_many_extent_file() {
+        use crate::btree::test_blocks::{key, leaf, node, FSID, NODESIZE};
+        use crate::chunk::objectid::FS_TREE;
+        use fs_core::CountingDevice;
+
+        const LEAVES: u64 = 64;
+        const ITEMS_PER_LEAF: u64 = 48;
+        const SECTOR: u64 = 4096;
+        let dev = range_read_device(&crate::mkfs::Options {
+            nodesize: NODESIZE,
+            uuid: Some(FSID),
+            ..Default::default()
+        });
+        let mut writer = Filesystem::mount_rw(dev.clone()).unwrap();
+        let parent = writer.root_inode().unwrap().ino;
+        let ino = writer.create(parent, b"many-extents", 0o644, 0, 0).unwrap();
+        writer
+            .truncate(ino, LEAVES * ITEMS_PER_LEAF * SECTOR)
+            .unwrap();
+        let inode = writer.read_inode(ino).unwrap();
+
+        // Lay out explicit holes in a synthetic multi-leaf tree so every
+        // read below the cache is a tree block, with no data or csum I/O.
+        let group = writer
+            .block_groups()
+            .unwrap()
+            .into_iter()
+            .find(|group| group.holds_metadata())
+            .unwrap();
+        let root = group.start + group.length / 2;
+        let write_block = |logical, bytes: &[u8]| {
+            for mirror in 0..writer.map.mirrors_at(logical).unwrap() {
+                let physical = writer.map.map_mirror(logical, mirror).unwrap().physical;
+                dev.write_at(physical, bytes).unwrap();
+            }
+        };
+        let hole = crate::cow_write::regular_extent_item(9, 0, 0, SECTOR, 0);
+        let mut children = Vec::new();
+        for index in 0..LEAVES {
+            let at = root + (index + 1) * u64::from(NODESIZE);
+            let first = index * ITEMS_PER_LEAF;
+            let entries: Vec<_> = (first..first + ITEMS_PER_LEAF)
+                .map(|n| (key(ino, EXTENT_DATA_KEY, n * SECTOR), hole.clone()))
+                .collect();
+            children.push((entries[0].0, at));
+            write_block(at, &leaf(at, FS_TREE, &entries));
+        }
+        write_block(root, &node(root, FS_TREE, 1, &children));
+
+        let counted = Arc::new(CountingDevice::new(dev));
+        let mut reader = Filesystem::open_read_only(counted.clone(), 0).unwrap();
+        reader.fs_tree_root = root;
+        counted.reset();
+        let mut out = [0xff; 8];
+        let from = (LEAVES / 2 + 1) * ITEMS_PER_LEAF * SECTOR - out.len() as u64;
+        reader.read_extents(&inode, from, &mut out).unwrap();
+        assert_eq!(out, [0; 8]);
+        let items_parsed = (counted.reads() - 1) * ITEMS_PER_LEAF;
+        assert_eq!(
+            items_parsed, ITEMS_PER_LEAF,
+            "a read inside one extent should parse only the extent items in its leaf"
+        );
+    }
 
     /// A device that answers every read with one byte value, so which
     /// device a read landed on is visible in the bytes it returned.
