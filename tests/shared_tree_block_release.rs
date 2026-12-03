@@ -99,7 +99,11 @@ fn a_plan_that_releases_a_shared_tree_block_is_refused() {
 fn snapshot_data_survives_truncate_unlink_and_replacing_rename() {
     for operation in ["truncate", "unlink", "rename"] {
         let image = PathBuf::from(temp_path!("snapshot-unref-{operation}.img"));
-        std::fs::copy(fixture("snapshot/btrfs-nodatacow-snapshot.img"), &image).unwrap();
+        fs_btrfs_test_support::copy_sparse(
+            fixture("snapshot/btrfs-nodatacow-snapshot.img"),
+            &image,
+        )
+        .unwrap();
         let original;
         let bytenr;
         {

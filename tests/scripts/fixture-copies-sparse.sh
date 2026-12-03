@@ -10,11 +10,11 @@
 # next (merge queue run 41715770227, tests/pool_write_kernel.rs). A runner with
 # 86 GB passes either way, so only a rule read from the sources can hold this.
 #
-# THE LIST IS WHAT STAYED PLAIN, each with the most MB its target used at once
-# when every target was measured in the guest. Each one is under 600 MB and
-# gives its copy back. A new copy goes through copy_sparse, or joins the list
-# with its own measurement. A count here has to match the sources exactly, so a
-# copy moved to copy_sparse leaves the list in the same change.
+# NOTHING IS ON THE LIST. Sixteen tests were: together they wrote 7 GB for images
+# that hold a few hundred MB, in each job that runs them, and the disks those jobs
+# run on wear out by what is written. A new copy goes through copy_sparse, or joins
+# the list with its own measurement and its reason. A count here has to match the
+# sources exactly, so a copy moved to copy_sparse leaves the list in the same change.
 #
 #   bash tests/scripts/fixture-copies-sparse.sh
 set -uo pipefail
@@ -25,24 +25,7 @@ ok()   { echo "ok $*"; }
 fail() { echo "not ok $*" >&2; fails=$(( fails + 1 )); }
 
 # file under tests/, plain copies in it, MB measured.
-MEASURED="
-block_group_tree_write_kernel.rs 1 441
-capi_defrag.rs 1 141
-capi_subvol_create_kernel.rs 1 513
-capi_subvol_snapshot_kernel.rs 1 513
-cli_defrag.rs 1 264
-cli_xattr_kernel.rs 1 512
-crash_consistency.rs 1 258
-kernel_readback.rs 1 512
-shared_tree_block_release.rs 1 522
-snapshot_shared_write.rs 1 512
-subvol_create_kernel.rs 1 513
-subvol_delete_kernel.rs 1 513
-subvol_readonly_kernel.rs 1 513
-trim_oracle.rs 1 368
-verity_oracle.rs 1 418
-verity_write_kernel.rs 1 531
-"
+MEASURED=""
 
 # Every line of $1's .rs files that calls a plain copy, as `file count`, comments
 # left out: a comment explaining the rule is not a copy.
@@ -85,6 +68,8 @@ else
 fi
 
 # A gate that cannot fail is no gate: the same check over trees made to break it.
+# The list is empty, so these use one of their own.
+MEASURED="trim_oracle.rs 1 368"
 mkdir -p "$REPO/tmp"
 sandbox="$(mktemp -d "$REPO/tmp/fixture-copies-sparse.XXXXXX")"
 trap 'rm -rf "$sandbox"' EXIT
