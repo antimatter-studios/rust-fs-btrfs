@@ -340,7 +340,7 @@ subvolume_write_tree      2
 superblock_mirrors        4
 super_flags_refusals      3
 super_write_oracle        3
-test_contract             8
+test_contract             9
 transaction_oracle        5
 transaction_plan          7
 truncate_kernel           5
