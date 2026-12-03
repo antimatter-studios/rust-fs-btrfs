@@ -22,9 +22,7 @@ use std::sync::Arc;
 /// A fresh 128 MiB volume made by this crate's `mkfs.btrfs`.
 fn volume(tag: &str) -> PathBuf {
     let img = scratch_dir(tag).join("subvol.img");
-    ok(tool("mkfs.btrfs")
-        .args(["-q", "--text", "--size", "128M"])
-        .arg(&img));
+    copy_empty_128_mib_volume(&img);
     img
 }
 

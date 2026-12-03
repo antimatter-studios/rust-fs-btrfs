@@ -86,6 +86,21 @@ pub fn dotted_names() -> Vec<String> {
         .collect()
 }
 
+/// A private empty 128 MiB volume for CLI tests whose setup uses the
+/// same default geometry and whose assertions exercise a different command.
+pub fn copy_empty_128_mib_volume(image: &Path) {
+    static BASE: OnceLock<PathBuf> = OnceLock::new();
+    let base = BASE.get_or_init(|| {
+        let path = scratch_dir("empty-128-mib").join("volume.img");
+        ok(tool("mkfs.btrfs")
+            .args(["-q", "--text", "--size", "128M"])
+            .arg(&path));
+        path
+    });
+    fs_btrfs_test_support::copy_fixture_image(base, image)
+        .unwrap_or_else(|error| panic!("prepare {}: {error}", image.display()));
+}
+
 /// The exit status of a namespace verb's refusal, from the reason the
 /// kernel gave the same call: 4, `refused`, where the volume's state
 /// forbids it (a directory that is not empty, a name already there, a

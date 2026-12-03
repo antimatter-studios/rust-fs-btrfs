@@ -32,9 +32,7 @@ fn deep_bytes() -> Vec<u8> {
 fn volume(tag: &str) -> (PathBuf, PathBuf) {
     let dir = scratch_dir(tag);
     let img = dir.join("tree.img");
-    ok(tool("mkfs.btrfs")
-        .args(["-q", "--text", "--size", "128M"])
-        .arg(&img));
+    copy_empty_128_mib_volume(&img);
     let dev = Arc::new(FileDevice::open_rw(&img).unwrap());
     let mut fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount rw");
     let tree = fs.mkdir(FIRST_FREE_OBJECTID, b"tree", 0o755, 0, 0).unwrap();
