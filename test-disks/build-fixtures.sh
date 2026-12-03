@@ -4,6 +4,8 @@
 #                                (`chore fixtures`); name some to rebuild
 #                                only those, e.g.
 #                                `build-fixtures.sh split pool`
+# build-fixtures.sh --ensure <artefact>...
+#                                build the families needed for missing artefacts
 # build-fixtures.sh --check      exit 1 naming every fixture that is missing
 # build-fixtures.sh --list       print the targets, in build order
 # build-fixtures.sh --artefacts  print every file a full build produces
@@ -243,8 +245,48 @@ EOF
     exit 0
 fi
 
-targets="$*"
-[ -n "$targets" ] || targets="$TARGETS"
+# Resolve the requested names before starting the VM. Each recipe still
+# publishes its entire family, including sidecars from the same build.
+target_for_artefact() {
+    local target artefact
+    for target in $TARGETS; do
+        while IFS= read -r artefact; do
+            if [ "$artefact" = "$1" ]; then
+                printf '%s\n' "$target"
+                return 0
+            fi
+        done < <(artefacts_for "$target")
+    done
+    echo "build-fixtures: unknown artefact '$1'" >&2
+    return 2
+}
+
+requested=()
+if [ "${1:-}" = "--ensure" ]; then
+    shift
+    if [ "$#" -eq 0 ]; then
+        echo "usage: build-fixtures.sh --ensure <artefact>..." >&2
+        exit 2
+    fi
+    requested=("$@")
+    targets=""
+    for artefact in "${requested[@]}"; do
+        target="$(target_for_artefact "$artefact")"
+        if [ ! -f "$DISKS/$artefact" ]; then
+            case " $targets " in
+                *" $target "*) ;;
+                *) targets="${targets:+$targets }$target" ;;
+            esac
+        fi
+    done
+    if [ -z "$targets" ]; then
+        echo "fixtures: all requested artefacts present in test-disks/"
+        exit 0
+    fi
+else
+    targets="$*"
+    [ -n "$targets" ] || targets="$TARGETS"
+fi
 
 HARNESS="$REPO/../fs-linux-test-harness"
 VM="$HARNESS/scripts/vm.sh"
@@ -304,6 +346,13 @@ while IFS= read -r -d '' artefact; do
     rm -f "$artefact"
     moved=$((moved + 1))
 done < <(find "$out" -type f ! -name '*.img' -print0)
+
+for artefact in "${requested[@]}"; do
+    if [ ! -f "$DISKS/$artefact" ]; then
+        echo "build-fixtures: the guest did not produce '$artefact'" >&2
+        exit 1
+    fi
+done
 
 [ "$built" -gt 0 ] || { echo "build-fixtures: the guest produced no images" >&2; exit 1; }
 echo "build-fixtures: $built image(s) and $moved other artefact(s) in test-disks/ ($(( $(date +%s) - started ))s in the VM)"
