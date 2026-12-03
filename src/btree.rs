@@ -1050,7 +1050,7 @@ impl<'a> Tree<'a> {
         root: u64,
         visit: &mut dyn FnMut(&DiskKey, &[u8]) -> Result<bool>,
     ) -> Result<()> {
-        self.walk(root, None, None, &mut WalkState::new(None), visit)
+        self.walk(root, None, None, None, &mut WalkState::new(None), visit)
             .map(|_| ())
     }
 
@@ -1065,16 +1065,21 @@ impl<'a> Tree<'a> {
         start: &DiskKey,
         visit: &mut dyn FnMut(&DiskKey, &[u8]) -> Result<bool>,
     ) -> Result<()> {
-        self.walk(root, Some(start), None, &mut WalkState::new(None), visit)
-            .map(|_| ())
+        self.walk(
+            root,
+            Some(start),
+            None,
+            None,
+            &mut WalkState::new(None),
+            visit,
+        )
+        .map(|_| ())
     }
 
-    /// Visit keys in `[start, end)`, including the immediate predecessor
-    /// if `start` is absent. The predecessor can describe a file extent
-    /// that starts before the requested bytes and extends into them.
+    /// Visit keys in `[start, end)` and the preceding two items in the
+    /// same inode and type, if present. The first predecessor can cover
+    /// the start of the window, and the second can overlap the first.
     ///
-    /// The branch containing the seek key also contains its predecessor
-    /// (if any), because each pointer key is the child's first key.
     /// Ancestral key bounds keep sibling subtrees disjoint, so cycles and
     /// repeated blocks are refused without storing a set of visited blocks.
     pub(crate) fn for_each_extent_window(
@@ -1087,6 +1092,7 @@ impl<'a> Tree<'a> {
         self.walk(
             root,
             Some(start),
+            None,
             None,
             &mut WalkState::new(Some(end)),
             visit,
@@ -1105,6 +1111,7 @@ impl<'a> Tree<'a> {
         logical: u64,
         start: Option<&DiskKey>,
         bounds: Option<(&DiskKey, Option<&DiskKey>)>,
+        prior: Option<&PriorChildren<'_>>,
         state: &mut WalkState<'_>,
         visit: &mut dyn FnMut(&DiskKey, &[u8]) -> Result<bool>,
     ) -> Result<bool> {
@@ -1134,46 +1141,50 @@ impl<'a> Tree<'a> {
                 "block appears twice in one walk — the tree is not a tree",
             ));
         }
-        let block = self.read_verified(logical, state.expected_generation)?;
-        // The same rule `descend` enforces: a child sits one level below
-        // its parent. `walk` did not check it.
-        if let Some(want) = state.expected_level {
-            if block.header.level != want {
-                return Err(bad_block(
-                    logical,
-                    format!(
-                        "level {} where the parent said {want} — the tree is inconsistent",
-                        block.header.level
-                    ),
-                ));
-            }
-        }
-        if let Some((lower, upper)) = bounds {
-            let (first, last) = match &block.body {
-                Body::Leaf(items) => (items.first().map(|i| &i.key), items.last().map(|i| &i.key)),
-                Body::Node(ptrs) => (ptrs.first().map(|p| &p.key), ptrs.last().map(|p| &p.key)),
-            };
-            if first != Some(lower)
-                || upper
-                    .zip(last)
-                    .is_some_and(|(upper, last)| compare_keys(last, upper) != Ordering::Less)
-            {
-                return Err(bad_block(
-                    logical,
-                    "child keys do not match the parent's key bounds",
-                ));
-            }
-        }
+        let block = self.read_walk_block(
+            logical,
+            state.expected_generation,
+            state.expected_level,
+            bounds,
+        )?;
         match &block.body {
             Body::Leaf(items) => {
-                let first = start.map_or(0, |key| {
-                    let slot = leaf_slot(items, key);
-                    if state.end.is_some() && items.get(slot).is_none_or(|item| item.key != *key) {
-                        slot.saturating_sub(1)
-                    } else {
-                        slot
+                let mut first = start.map_or(0, |key| leaf_slot(items, key));
+                if let Some(start) = start.filter(|_| state.end.is_some()) {
+                    let floor = DiskKey {
+                        offset: 0,
+                        ..*start
+                    };
+                    let run_start = leaf_slot(items, &floor);
+                    let in_leaf = first - run_start;
+                    let needed = 2usize.saturating_sub(in_leaf);
+                    if needed != 0 {
+                        let mut predecessors = Vec::new();
+                        let mut earlier = prior;
+                        while let Some(siblings) = earlier {
+                            if predecessors.len() == needed
+                                || compare_keys(siblings.upper, &floor) != Ordering::Greater
+                            {
+                                break;
+                            }
+                            self.collect_prior_items(
+                                siblings.ptrs,
+                                siblings.upper,
+                                siblings.level,
+                                &floor,
+                                needed,
+                                &mut predecessors,
+                            )?;
+                            earlier = siblings.prior;
+                        }
+                        for item in predecessors.iter().rev() {
+                            if !visit(&item.key, &item.data)? {
+                                return Ok(false);
+                            }
+                        }
                     }
-                });
+                    first = first.saturating_sub(2).max(run_start);
+                }
                 for item in items.iter().skip(first) {
                     if state.past_end(&item.key) {
                         return Ok(false);
@@ -1208,9 +1219,24 @@ impl<'a> Tree<'a> {
                             .or_else(|| bounds.and_then(|(_, upper)| upper));
                         (&ptr.key, upper)
                     });
+                    let previous = PriorChildren {
+                        ptrs: &ptrs[..i],
+                        upper: &ptr.key,
+                        level: child_level,
+                        prior,
+                    };
+                    let previous = child_start
+                        .filter(|_| state.end.is_some())
+                        .map(|_| &previous);
                     let outer = state.enter(child_level, ptr.generation);
-                    let keep_going =
-                        self.walk(ptr.blockptr, child_start, child_bounds, state, visit);
+                    let keep_going = self.walk(
+                        ptr.blockptr,
+                        child_start,
+                        child_bounds,
+                        previous,
+                        state,
+                        visit,
+                    );
                     state.leave(outer);
                     if !keep_going? {
                         return Ok(false);
@@ -1220,6 +1246,99 @@ impl<'a> Tree<'a> {
             }
         }
     }
+
+    /// Walk rightmost keys first, retaining at most the two items needed
+    /// before the starting leaf. The caller visits the result in key order.
+    fn collect_prior_items<'b>(
+        &self,
+        ptrs: &'b [KeyPtr],
+        mut upper: &'b DiskKey,
+        level: u8,
+        floor: &DiskKey,
+        needed: usize,
+        items: &mut Vec<LeafItem>,
+    ) -> Result<()> {
+        for ptr in ptrs.iter().rev() {
+            if items.len() == needed || compare_keys(upper, floor) != Ordering::Greater {
+                break;
+            }
+            let block = self.read_walk_block(
+                ptr.blockptr,
+                Some(ptr.generation),
+                Some(level),
+                Some((&ptr.key, Some(upper))),
+            )?;
+            match &block.body {
+                Body::Leaf(entries) => {
+                    for entry in entries.iter().rev().take(needed - items.len()) {
+                        if compare_keys(&entry.key, floor) == Ordering::Less {
+                            break;
+                        }
+                        let data = block.item_data(entry).ok_or_else(|| {
+                            bad_block(block.header.bytenr, "item data is out of bounds")
+                        })?;
+                        items.push(LeafItem {
+                            key: entry.key,
+                            data: data.to_vec(),
+                        });
+                    }
+                }
+                Body::Node(children) => {
+                    self.collect_prior_items(children, upper, level - 1, floor, needed, items)?;
+                }
+            }
+            upper = &ptr.key;
+        }
+        Ok(())
+    }
+
+    fn read_walk_block(
+        &self,
+        logical: u64,
+        generation: Option<u64>,
+        level: Option<u8>,
+        bounds: Option<(&DiskKey, Option<&DiskKey>)>,
+    ) -> Result<TreeBlock> {
+        let block = self.read_verified(logical, generation)?;
+        // The same rule `descend` enforces: a child sits one level below
+        // its parent. `walk` did not check it.
+        if let Some(want) = level {
+            if block.header.level != want {
+                return Err(bad_block(
+                    logical,
+                    format!(
+                        "level {} where the parent said {want} — the tree is inconsistent",
+                        block.header.level
+                    ),
+                ));
+            }
+        }
+        if let Some((lower, upper)) = bounds {
+            let (first, last) = match &block.body {
+                Body::Leaf(items) => (items.first().map(|i| &i.key), items.last().map(|i| &i.key)),
+                Body::Node(ptrs) => (ptrs.first().map(|p| &p.key), ptrs.last().map(|p| &p.key)),
+            };
+            if first != Some(lower)
+                || upper
+                    .zip(last)
+                    .is_some_and(|(upper, last)| compare_keys(last, upper) != Ordering::Less)
+            {
+                return Err(bad_block(
+                    logical,
+                    "child keys do not match the parent's key bounds",
+                ));
+            }
+        }
+        Ok(block)
+    }
+}
+
+/// Siblings to the left of the current seek path, nearest ancestor first.
+struct PriorChildren<'a> {
+    ptrs: &'a [KeyPtr],
+    upper: &'a DiskKey,
+    level: u8,
+    prior: Option<&'a PriorChildren<'a>>,
 }
 
 /// What one walk has to remember about itself.
@@ -1955,18 +2074,40 @@ mod tests {
         );
     }
 
+    /// Two items before the window, from the leaf on its left when its
+    /// own does not hold them, and none from another inode or item type.
     #[test]
-    fn extent_window_seeks_to_the_predecessor_and_stops_before_end() {
-        let blocks = two_level_tree();
+    fn extent_window_visits_two_predecessors_and_stops_before_end() {
+        let item = |k: DiskKey| (k, vec![1]);
+        let left = [key(4, 2, 9), key(5, 1, 7), key(5, 2, 0), key(5, 2, 10)];
+        let right = [key(5, 2, 20), key(5, 2, 30), key(5, 3, 0)];
+        let mut blocks = HashMap::new();
+        blocks.insert(LEAF_A, leaf(LEAF_A, objectid::FS_TREE, &left.map(item)));
+        blocks.insert(LEAF_B, leaf(LEAF_B, objectid::FS_TREE, &right.map(item)));
+        let children = [(left[0], LEAF_A), (right[0], LEAF_B)];
+        blocks.insert(ROOT, node(ROOT, objectid::FS_TREE, 1, &children));
         let read = reader(&blocks);
         let tree = Tree::new(geom(), &read);
-        let mut keys = Vec::new();
-        tree.for_each_extent_window(ROOT, &key(4, 1, 0), &key(9, 1, 0), &mut |key, _| {
-            keys.push(key.objectid);
-            Ok(true)
-        })
-        .unwrap();
-        assert_eq!(keys, [2, 5]);
+        let window = |start, end| {
+            let mut offsets = Vec::new();
+            let (start, end) = (key(5, 2, start), key(5, 2, end));
+            tree.for_each_extent_window(ROOT, &start, &end, &mut |key, _| {
+                assert_eq!((key.objectid, key.key_type), (5, 2));
+                offsets.push(key.offset);
+                Ok(true)
+            })
+            .unwrap();
+            offsets
+        };
+        // Both from the left leaf, one from each, both from its own.
+        assert_eq!(window(20, 30), [0, 10, 20]);
+        assert_eq!(window(25, 35), [10, 20, 30]);
+        assert_eq!(window(40, 50), [20, 30]);
+        // Past the left leaf's last key, so the seek ends in that leaf.
+        assert_eq!(window(15, 20), [0, 10]);
+        // Fewer than two exist: what comes before is not this run's.
+        assert_eq!(window(10, 20), [0, 10]);
+        assert_eq!(window(0, 10), [0]);
     }
 
     #[test]

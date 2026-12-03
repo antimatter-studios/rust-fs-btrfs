@@ -357,13 +357,8 @@ enum Piece<'a> {
         len: u64,
         algo: Compression,
     },
-    /// A hole: nothing on disk behind this range.
-    ///
-    /// Carries no length: the output buffer is zeroed before any extent
-    /// is copied into it, so a region with nothing to copy is already
-    /// correct. Naming the case explicitly rather than falling through
-    /// keeps the reason visible at the match site.
-    Hole,
+    /// An explicit hole: its length participates in overlap checks.
+    Hole { len: u64 },
     /// An unwritten preallocated extent: blocks reserved at `logical` for
     /// `len` bytes of the file, reading as zeros.
     ///
@@ -2447,7 +2442,7 @@ impl Filesystem {
                 // blocks reserved but never written, and returning them
                 // would disclose whatever previously occupied the space.
                 if disk_bytenr == 0 {
-                    return Ok(Piece::Hole);
+                    return Ok(Piece::Hole { len: num_bytes });
                 }
                 if kind == EXTENT_PREALLOC {
                     return Ok(Piece::Preallocated {
@@ -2584,7 +2579,7 @@ impl Filesystem {
                     ref_offset: 0,
                     inline: false,
                 }),
-                Piece::Hole => {}
+                Piece::Hole { .. } => {}
                 Piece::Regular { logical, len } => out.push(FileExtent {
                     start,
                     len,
@@ -2892,9 +2887,12 @@ impl Filesystem {
     /// `buf` is zeroed first, so a hole and a preallocated extent need
     /// no special case: they are the absence of a copy.
     ///
-    /// Seek to the starting key and check its predecessor when needed.
-    /// Extent items are borrowed from the leaf, and only overlapping
-    /// extents have their file data read.
+    /// Only part of the file's extent items are visited: those in the
+    /// window, and the two before it. The nearer one can reach into the
+    /// window; the farther one is there so an overlap between the two is
+    /// refused rather than read as zeros. Extent items are borrowed from
+    /// the leaf, and only extents in the window have their data read.
+    /// [`Self::read_at`] says what this does not check.
     fn read_extents(&self, inode: &Inode, from: u64, buf: &mut [u8]) -> Result<()> {
         buf.fill(0);
         let want_end = from.saturating_add(buf.len() as u64).min(inode.size);
@@ -2919,6 +2917,7 @@ impl Filesystem {
             ..start
         };
 
+        let mut previous_end = 0;
         let mut visit = |key: &DiskKey, data: &[u8]| {
             // A seek between keys can start on another inode or
             // item type. Only a predecessor in this run can overlap.
@@ -2929,12 +2928,27 @@ impl Filesystem {
             let piece = self.decode_extent(data, ino)?;
             let extent_len = match &piece {
                 Piece::Inline(bytes) => bytes.len() as u64,
-                Piece::Hole | Piece::Preallocated { .. } => return Ok(true),
-                Piece::Regular { len, .. } | Piece::Compressed { len, .. } => *len,
+                Piece::Hole { len }
+                | Piece::Preallocated { len, .. }
+                | Piece::Regular { len, .. }
+                | Piece::Compressed { len, .. } => *len,
             };
+            if at < previous_end {
+                return Err(Error::BadSuperblock(format!(
+                    "inode {ino}: extent at file offset {at} overlaps the preceding extent ending at {previous_end}"
+                )));
+            }
+            previous_end = at.checked_add(extent_len).ok_or_else(|| {
+                Error::BadSuperblock(format!(
+                    "inode {ino}: extent end overflows at file offset {at}"
+                ))
+            })?;
+            if matches!(piece, Piece::Hole { .. } | Piece::Preallocated { .. }) {
+                return Ok(true);
+            }
             // Where this extent and the window overlap, in file offsets.
             let start = at.max(from);
-            let end = at.saturating_add(extent_len).min(want_end);
+            let end = previous_end.min(want_end);
             if end <= start {
                 return Ok(true);
             }
@@ -2949,7 +2963,7 @@ impl Filesystem {
                         .ok_or_else(|| short_extent(ino, "inline"))?;
                     dst.copy_from_slice(src);
                 }
-                Piece::Hole | Piece::Preallocated { .. } => unreachable!("handled above"),
+                Piece::Hole { .. } | Piece::Preallocated { .. } => unreachable!("handled above"),
                 Piece::Regular { logical, .. } => {
                     let at_logical = logical
                         .checked_add(skip as u64)
@@ -3006,6 +3020,25 @@ impl Filesystem {
     /// Read part of a file.
     ///
     /// Returns the number of bytes read, short only at end of file.
+    ///
+    /// # What is checked
+    ///
+    /// Work and memory do not grow with the number of extents the file
+    /// has, so only the metadata that leads to the range is checked: the
+    /// extent items inside it, the two before it, and the tree blocks on
+    /// the way to them. A range is refused when any of those blocks is
+    /// missing, corrupt, out of key order or outside its parent's keys,
+    /// or when two neighbouring items among those visited overlap.
+    ///
+    /// Damage elsewhere in the same file is not seen. That includes an
+    /// unreadable or out-of-order leaf before or after those, an item
+    /// this driver cannot decode, and two overlapping items. In
+    /// particular, if an extent three or more items before the range
+    /// wrongly runs into it, over the extents in between, the range is
+    /// read as if that extent ended where the next one starts, and a gap
+    /// there reads as zeros. Reading from the start of the file to
+    /// the end with one call, as [`Self::read_file`] does, visits every
+    /// item and refuses all of these. Reads in pieces do not.
     pub fn read_at(&self, ino: u64, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let inode = self.read_inode(ino)?;
         // Kept from when this went through `read_file`: reading a
@@ -3770,6 +3803,265 @@ mod tests {
             items_parsed, ITEMS_PER_LEAF,
             "a read inside one extent should parse only the extent items in its leaf"
         );
+    }
+
+    /// A file whose extent items the test lays out by hand, one leaf per
+    /// inner slice, so it decides which leaf holds which item.
+    struct HandLaidFile {
+        dev: Arc<fs_core::FileDevice>,
+        fs: Filesystem,
+        inode: Inode,
+        root: u64,
+        /// The item the writer made for the file's eight sectors.
+        written: Vec<u8>,
+    }
+
+    impl HandLaidFile {
+        const SECTOR: u64 = 4096;
+
+        fn new() -> Self {
+            use crate::btree::test_blocks::{FSID, NODESIZE};
+            let dev = range_read_device(&crate::mkfs::Options {
+                nodesize: NODESIZE,
+                uuid: Some(FSID),
+                ..Default::default()
+            });
+            let mut writer = Filesystem::mount_rw(dev.clone()).unwrap();
+            let dir = writer.root_inode().unwrap().ino;
+            let ino = writer.create(dir, b"laid-out", 0o644, 0, 0).unwrap();
+            let bytes = vec![0x5a; (8 * Self::SECTOR) as usize];
+            writer.write(ino, 0, &bytes).unwrap();
+            let inode = writer.read_inode(ino).unwrap();
+            let written = writer.item((ino, EXTENT_DATA_KEY, 0)).unwrap().unwrap();
+            let group = writer
+                .block_groups()
+                .unwrap()
+                .into_iter()
+                .find(|group| group.holds_metadata())
+                .unwrap();
+            let root = group.start + group.length / 2;
+            let mut fs = Filesystem::open_read_only(dev.clone(), 0).unwrap();
+            fs.fs_tree_root = root;
+            Self {
+                dev,
+                fs,
+                inode,
+                root,
+                written,
+            }
+        }
+
+        fn leaf_at(&self, index: usize) -> u64 {
+            self.root + (index as u64 + 1) * u64::from(crate::btree::test_blocks::NODESIZE)
+        }
+
+        fn put(&self, logical: u64, bytes: &[u8]) {
+            // Forget every parsed block, so the next read sees this one.
+            *self.fs.nodes.lock().unwrap() = NodeCache::new(NODE_CACHE_BLOCKS);
+            for mirror in 0..self.fs.map.mirrors_at(logical).unwrap() {
+                let physical = self.fs.map.map_mirror(logical, mirror).unwrap().physical;
+                self.dev.write_at(physical, bytes).unwrap();
+            }
+        }
+
+        /// Write one leaf per slice of `(sector, item)` and a root over them.
+        fn lay_out(&self, leaves: &[&[(u64, Vec<u8>)]]) {
+            use crate::btree::test_blocks::{key, leaf, node};
+            use crate::chunk::objectid::FS_TREE;
+            let mut children = Vec::new();
+            for (index, items) in leaves.iter().enumerate() {
+                let at = self.leaf_at(index);
+                let entries: Vec<_> = items
+                    .iter()
+                    .map(|(sector, item)| {
+                        let offset = sector * Self::SECTOR;
+                        (key(self.inode.ino, EXTENT_DATA_KEY, offset), item.clone())
+                    })
+                    .collect();
+                children.push((entries[0].0, at));
+                self.put(at, &leaf(at, FS_TREE, &entries));
+            }
+            self.put(self.root, &node(self.root, FS_TREE, 1, &children));
+        }
+
+        fn hole(sectors: u64) -> Vec<u8> {
+            crate::cow_write::regular_extent_item(9, 0, 0, sectors * Self::SECTOR, 0)
+        }
+
+        /// An item over the first `sectors` of the file's written data.
+        fn data(&self, sectors: u64) -> Vec<u8> {
+            let mut item = self.written.clone();
+            item[file_extent::NUM_BYTES..][..8]
+                .copy_from_slice(&(sectors * Self::SECTOR).to_le_bytes());
+            item
+        }
+
+        fn prealloc(&self, sectors: u64) -> Vec<u8> {
+            let mut item = self.data(sectors);
+            item[file_extent::TYPE] = EXTENT_PREALLOC;
+            item
+        }
+
+        fn read(&self, sector: u64, sectors: u64) -> Result<Vec<u8>> {
+            let mut out = vec![0xff; (sectors * Self::SECTOR) as usize];
+            self.fs
+                .read_extents(&self.inode, sector * Self::SECTOR, &mut out)?;
+            Ok(out)
+        }
+    }
+
+    #[track_caller]
+    fn assert_overlap_refused(read: Result<Vec<u8>>) {
+        match read {
+            Err(Error::BadSuperblock(text)) if text.contains("overlaps the preceding") => {}
+            other => panic!("the overlap was not refused: {:?}", other.err()),
+        }
+    }
+
+    /// A long extent with a shorter one starting inside it: the window
+    /// after the short one used to be answered with zeros.
+    #[test]
+    fn range_refuses_neighbouring_extents_that_overlap() {
+        type F = HandLaidFile;
+        let file = F::new();
+        for first in [file.prealloc(4), F::hole(4), file.data(4)] {
+            for second in [file.prealloc(1), F::hole(1), file.data(1)] {
+                let (a, b) = ((0, first.clone()), (1, second));
+                for leaves in [
+                    &[&[a.clone(), b.clone()][..]][..],
+                    &[&[a.clone()][..], &[b.clone()][..]][..],
+                ] {
+                    file.lay_out(leaves);
+                    // At the second extent, just after it, and in the gap
+                    // past both, where nothing but a predecessor shows it.
+                    for sector in [1, 2, 3, 5] {
+                        assert_overlap_refused(file.read(sector, 1));
+                    }
+                    assert_overlap_refused(file.read(0, 8));
+                }
+            }
+        }
+
+        // The overlapping pair each in a leaf of its own, with the window
+        // in a third: both predecessors come from other leaves.
+        file.lay_out(&[&[(0, F::hole(4))], &[(1, F::hole(1))], &[(6, F::hole(1))]]);
+        for sector in [2, 5, 6] {
+            assert_overlap_refused(file.read(sector, 1));
+        }
+
+        // Touching extents are not overlapping ones.
+        file.lay_out(&[
+            &[(0, F::hole(1)), (1, file.prealloc(2))],
+            &[(3, F::hole(1))],
+        ]);
+        assert!(file.read(0, 8).unwrap().iter().all(|&b| b == 0));
+        file.lay_out(&[&[(0, file.data(1)), (1, F::hole(2))], &[(3, file.data(1))]]);
+        let bytes = file.read(0, 8).unwrap();
+        for (sector, chunk) in bytes.chunks(F::SECTOR as usize).enumerate() {
+            let want = if matches!(sector, 0 | 3) { 0x5a } else { 0 };
+            assert!(chunk.iter().all(|&b| b == want), "sector {sector}");
+        }
+    }
+
+    /// What bounded work cannot see: an extent that overlaps the window
+    /// from three or more items back. Documented on `read_at`; a range
+    /// that takes in the overlap still refuses it.
+    #[test]
+    fn range_overlap_check_reaches_two_predecessors() {
+        type F = HandLaidFile;
+        let file = F::new();
+        file.lay_out(&[
+            &[(0, F::hole(6)), (1, F::hole(1))],
+            &[(2, F::hole(1)), (3, F::hole(1))],
+        ]);
+        assert_overlap_refused(file.read(2, 1));
+        assert_overlap_refused(file.read(0, 8));
+        // Sector 3 sees items 1 and 2, which do not overlap each other.
+        assert_eq!(
+            file.read(3, 1).unwrap(),
+            vec![0; HandLaidFile::SECTOR as usize]
+        );
+    }
+
+    /// A gap between items on a volume without NO_HOLES reads as zeros,
+    /// as it always has, and a predecessor that cannot be decoded is
+    /// still refused before it.
+    #[test]
+    fn range_in_a_gap_without_no_holes_still_decodes_its_predecessors() {
+        type F = HandLaidFile;
+        let mut file = F::new();
+        file.fs.sb.incompat_flags &= !crate::superblock::incompat::NO_HOLES;
+        assert!(!file.fs.sb.has_no_holes());
+        file.lay_out(&[&[(0, F::hole(1))], &[(1, F::hole(1))], &[(5, F::hole(1))]]);
+        assert!(file.read(3, 1).unwrap().iter().all(|&b| b == 0));
+
+        let mut encrypted = F::hole(1);
+        encrypted[file_extent::ENCRYPTION] = 1;
+        for bad in [0, 1] {
+            let mut items = [F::hole(1), F::hole(1)];
+            items[bad] = encrypted.clone();
+            let [first, second] = items;
+            file.lay_out(&[&[(0, first)], &[(1, second)], &[(5, F::hole(1))]]);
+            assert!(
+                matches!(file.read(3, 1), Err(Error::UnsupportedFeature(_))),
+                "predecessor {bad} was not decoded"
+            );
+        }
+    }
+
+    /// Which unreadable leaves of a file make a range read fail: the
+    /// window's own, and those holding the two items before it. Any other
+    /// leaf is not read, so its damage is not seen.
+    #[test]
+    fn range_fails_for_the_leaves_it_visits_and_no_others() {
+        use crate::btree::test_blocks::{key, leaf};
+        use crate::chunk::objectid::FS_TREE;
+        type F = HandLaidFile;
+        let file = F::new();
+        let ino = file.inode.ino;
+        let items: Vec<_> = (0..8).map(|n| [(n, F::hole(1))]).collect();
+        let leaves: Vec<_> = items.iter().map(|item| &item[..]).collect();
+
+        type Damage = fn(u64, u64, u64) -> Vec<u8>;
+        let damages: [(&str, Damage); 4] = [
+            ("missing", |_, _, _| vec![0; 4096]),
+            ("bad checksum", |at, ino, n| {
+                let k = key(ino, EXTENT_DATA_KEY, n * F::SECTOR);
+                let mut block = leaf(at, FS_TREE, &[(k, F::hole(1))]);
+                block[4095] ^= 1;
+                block
+            }),
+            ("keys out of order", |at, ino, n| {
+                let k = |n| key(ino, EXTENT_DATA_KEY, n * F::SECTOR);
+                let items = [(k(n), F::hole(1)), (k(n), F::hole(1))];
+                leaf(at, FS_TREE, &items)
+            }),
+            ("a key past the next leaf's", |at, ino, n| {
+                let k = |n| key(ino, EXTENT_DATA_KEY, n * F::SECTOR);
+                let items = [(k(n), F::hole(1)), (k(n + 2), F::hole(1))];
+                leaf(at, FS_TREE, &items)
+            }),
+        ];
+        for (name, damage) in damages {
+            for bad in 0..7 {
+                file.lay_out(&leaves);
+                let at = file.leaf_at(bad);
+                file.put(at, &damage(at, ino, bad as u64));
+                for (sector, count, visited) in [(4, 1, 2..5), (4, 2, 2..6), (0, 1, 0..1)] {
+                    let read = file.read(sector, count);
+                    assert_eq!(
+                        read.is_err(),
+                        visited.contains(&bad),
+                        "{name} in leaf {bad}, window {sector}+{count}: {:?}",
+                        read.err()
+                    );
+                }
+                assert!(file.read(0, 8).is_err(), "{name} in leaf {bad}, whole file");
+            }
+        }
+        file.lay_out(&leaves);
+        file.put(file.root, &[0; 4096]);
+        assert!(file.read(4, 1).is_err(), "the root leads to every window");
     }
 
     /// A device that answers every read with one byte value, so which
