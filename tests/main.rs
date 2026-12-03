@@ -55,6 +55,7 @@ mod suite {
     mod cli_mkdir_kernel;
     mod cli_mkfs_kernel;
     mod cli_oracle;
+    mod cli_output_source;
     mod cli_preserve_kernel;
     mod cli_resize_kernel;
     mod cli_stat_kernel;

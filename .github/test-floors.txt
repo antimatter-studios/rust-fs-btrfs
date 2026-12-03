@@ -106,6 +106,8 @@ cli_ls_recursive_kernel   3
 cli_mkdir_kernel          2
 cli_mkfs_kernel           5
 cli_oracle                3
+# read, xattr and export never write over the image they read.
+cli_output_source         5
 cli_preserve_kernel       2
 cli_resize_kernel         3
 # One kernel stat case compares 17 paths, including nested subvolumes (#412).

@@ -199,6 +199,7 @@ while IFS=: read -r source count; do
         tests/cli_export_kernel.rs) expected=1 ;;     # literal destination sentinel
         tests/cli_export_tree.rs) expected=3 ;;       # tiny exported text payloads
         tests/cli_export_tree_kernel.rs) expected=3 ;; # tiny exported text/sentinel files
+        tests/cli_output_source.rs) expected=3 ;;      # a literal staging sentinel and two outputs of at most 5 bytes
         tests/cli_xattr.rs) expected=1 ;;              # literal xattr destination sentinel
         tests/fuzz_decoders.rs) expected=1 ;;          # size-capped corpus seeds
         tests/oracle_streams.rs) expected=1 ;;         # missing stream's OS error
