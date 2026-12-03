@@ -377,3 +377,5 @@ layers_conformance 2
 layers_salvage_conformance 1
 # The file layer and the salvage verbs read what the kernel reads (#805).
 layers_kernel_oracle 2
+# Sparse private image copies keep their holes and their own bytes.
+sparse_image_copy 1
