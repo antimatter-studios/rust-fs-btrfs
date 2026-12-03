@@ -998,8 +998,7 @@ impl BtrfsAdapter {
 
     /// The items `(ino, key_type, *)` a candidate's tree records: from the
     /// live tree for a live candidate, from its own leaf otherwise. The
-    /// second value is the block that could not be read, when one hid
-    /// part of the items.
+    /// second value locates the damage that hid part of the items.
     fn items_of(
         &self,
         source: &dyn BlockRead,
@@ -1013,22 +1012,18 @@ impl BtrfsAdapter {
             live,
             context.trees.iter().find(|t| t.objectid == detail.tree),
         ) {
-            let (found, report) =
-                native::object_items(source, &context.layout, tree.root, detail.ino, key_type);
-            let hidden = (!report.complete)
-                .then(|| {
-                    report
-                        .damaged
-                        .iter()
-                        .find(|d| !d.decoded)
-                        .map(|d| self.block_extent(d.logical, 0))
-                })
-                .flatten();
+            let (found, hidden) = native::search::object_items_with_hidden(
+                source,
+                &context.layout,
+                tree.root,
+                detail.ino,
+                key_type,
+            );
             let items = found
                 .into_iter()
                 .map(|(leaf, item)| (Arc::new((*leaf).clone()), item))
                 .collect();
-            return Ok((items, hidden));
+            return Ok((items, hidden.map(|logical| self.block_extent(logical, 0))));
         }
         let Some(leaf) = self.candidate_leaf(source, detail)? else {
             let nodesize = u64::from(context.layout.geometry.nodesize);
@@ -1635,5 +1630,136 @@ impl SalvageAdapter for BtrfsAdapter {
         })?;
         output[..count].copy_from_slice(window);
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::btree::test_blocks::{geom, key, node, NODESIZE, ROOT};
+    use crate::btree::{HEADER_SIZE, KEY_PTR_SIZE};
+    use crate::chunk::{block_group, objectid, Chunk, ChunkMap, Stripe};
+    use crate::superblock::{tests::sb_bytes, MAX_LEVEL};
+    use fs_btrfs_test_support::scratch_image;
+    use fs_core::{BlockDevice, FileDevice};
+
+    fn assert_extent_walk_stops_at_cut(levels: &[u8], last_child: u64) {
+        let nodesize = u64::from(NODESIZE);
+        let length = levels.len() as u64 * nodesize;
+        let cut = ROOT + length - nodesize;
+        let image = scratch_image("salvage-extent-cut", ROOT + 2 * length).unwrap();
+        let writer = FileDevice::open_rw(image.path()).unwrap();
+        let ino = FIRST_FREE;
+
+        for (index, &level) in levels.iter().enumerate() {
+            let logical = ROOT + index as u64 * nodesize;
+            let child = if logical == cut {
+                last_child
+            } else {
+                logical + nodesize
+            };
+            let mut block = node(
+                logical,
+                FS_TREE,
+                level,
+                &[(key(ino, EXTENT_DATA_KEY, 0), child)],
+            );
+            // Each node has one pointer. Its zero padding comes from the
+            // sparse file, so only the header and pointer need writing.
+            let block = &mut block[..HEADER_SIZE + KEY_PTR_SIZE];
+            writer.write_at(logical + length, block).unwrap();
+            if logical == ROOT {
+                // The primary root fails checksum, but the other copy
+                // verifies. That damage must not take the place of the cut.
+                block[0] ^= 1;
+            }
+            writer.write_at(logical, block).unwrap();
+        }
+        drop(writer);
+        let source = FileDevice::open(image.path()).unwrap();
+        let mut chunks = ChunkMap::new();
+        chunks
+            .insert(Chunk {
+                logical: ROOT,
+                length,
+                owner: objectid::EXTENT_TREE,
+                stripe_len: 65536,
+                chunk_type: block_group::METADATA | block_group::DUP,
+                io_align: NODESIZE,
+                io_width: NODESIZE,
+                sector_size: NODESIZE,
+                num_stripes: 2,
+                sub_stripes: 0,
+                stripes: [ROOT, ROOT + length]
+                    .map(|offset| Stripe {
+                        devid: 1,
+                        offset,
+                        dev_uuid: [0; 16],
+                    })
+                    .to_vec(),
+            })
+            .unwrap();
+        let adapter = BtrfsAdapter {
+            context: Some(Box::new(Context {
+                sb: Superblock::parse(&sb_bytes()).unwrap(),
+                copies: Vec::new(),
+                layout: Layout {
+                    geometry: geom(),
+                    sectorsize: NODESIZE,
+                    devid: 1,
+                    chunks,
+                },
+                chunk_scan_rejected: Vec::new(),
+                system_array_tail: None,
+                root_tree: None,
+                failed_root_trees: Vec::new(),
+                trees: vec![TreeRoot {
+                    objectid: FS_TREE,
+                    root: RootPointer {
+                        bytenr: ROOT,
+                        generation: Some(9),
+                        level: Some(levels[0]),
+                    },
+                }],
+                live_leaves: HashSet::new(),
+                damaged: Vec::new(),
+            })),
+            orphan_copies: Vec::new(),
+        };
+        let candidate = Candidate {
+            location: Extent::new(0, 0),
+            kind: CandidateKind::File,
+            state: CandidateState::Live,
+            integrity: Integrity::Verified,
+            name: None,
+            size: Some(nodesize),
+            detail: BtrfsDetail {
+                tree: FS_TREE,
+                ino,
+                leaf: 0,
+                leaf_physical: 0,
+                leaf_generation: 9,
+                mode: S_IFREG,
+                nlink: 1,
+                generation: 9,
+                transid: 9,
+            },
+        };
+        let walk = adapter.walk_extents(&source, &candidate).unwrap();
+        assert_eq!(walk.claimed, nodesize);
+        assert!(walk.extents.is_empty());
+        assert_eq!(walk.end, WalkEnd::Unreadable(Extent::new(cut, nodesize)));
+    }
+
+    #[test]
+    fn a_cyclic_extent_path_ends_as_unreadable() {
+        assert_extent_walk_stops_at_cut(&[2, 1], ROOT + u64::from(NODESIZE));
+    }
+
+    #[test]
+    fn an_over_deep_extent_path_ends_as_unreadable() {
+        let levels: [u8; MAX_LEVEL as usize] =
+            std::array::from_fn(|depth| (MAX_LEVEL - 1 - depth as u8).max(1));
+        assert_extent_walk_stops_at_cut(&levels, ROOT + u64::from(MAX_LEVEL) * u64::from(NODESIZE));
     }
 }
