@@ -22,39 +22,90 @@ same name. The outcome is libtest's word: `ok`, `FAILED` or `ignored`.
 target whose `running N tests` disagrees with the outcomes found under it,
 a test that has two outcomes, or a log with no tests at all. A list that
 quietly missed a line would hide exactly the change it exists to show.
+The split main target must match the test listing taken before splitting.
 
 `compare` exits 0 only when both lists hold the same names with the same
 outcomes, and prints each difference otherwise.
 """
+import hashlib
 import re
 import sys
+from collections import Counter
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RUNNING = re.compile(r"^\s+Running (.+?)(?: \([^()]*\))?$")
 DOCTESTS = re.compile(r"^\s+(Doc-tests \S+)$")
 COUNT = re.compile(r"^running (\d+) tests?$")
 OUTCOME = re.compile(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:, .*)?$")
+MAIN = "tests/main.rs"
+SPLIT = re.compile(r"^test-outcomes: split tests/main\.rs expects (\d+) ([0-9a-f]{64})$")
+LIST_COUNT = re.compile(r"^(\d+) tests?, 0 benchmarks?$")
+
+
+def fingerprint(names):
+    ordered = sorted(names)
+    digest = hashlib.sha256("".join(f"{name}\n" for name in ordered).encode()).hexdigest()
+    return len(ordered), digest
+
+
+def expect_main(listing):
+    names = []
+    expected = None
+    for raw in listing:
+        line = ANSI.sub("", raw.rstrip("\n"))
+        if line.endswith(": test"):
+            names.append(line.removesuffix(": test"))
+        match = LIST_COUNT.fullmatch(line)
+        if match:
+            if expected is not None:
+                raise SystemExit("test-outcomes: multiple test listings for the split target")
+            expected = int(match.group(1))
+    count, digest = fingerprint(set(names))
+    if expected != count or len(names) != count:
+        raise SystemExit("test-outcomes: incomplete or ambiguous test listing for the split target")
+    print(f"test-outcomes: split {MAIN} expects {count} {digest}")
 
 
 def parse(path):
     outcomes = {}
     target = None
-    expected = {}
-    seen = {}
+    expected = None
+    seen = 0
+    runs = Counter()
+    split = None
+
+    def finish_pass():
+        if target is None:
+            return
+        if expected is None:
+            raise SystemExit(f"test-outcomes: {path}: {target} has no `running N tests` line")
+        if seen != expected:
+            raise SystemExit(
+                f"test-outcomes: {path}: {target} ran {expected} tests but {seen} outcomes were found")
+
     with open(path, encoding="utf-8", errors="replace") as log:
         for raw in log:
             line = ANSI.sub("", raw.rstrip("\n"))
+            m = SPLIT.fullmatch(line)
+            if m:
+                if split is not None or runs[MAIN]:
+                    raise SystemExit(f"test-outcomes: {path}: unexpected split test listing")
+                split = (int(m.group(1)), m.group(2))
+                continue
             m = RUNNING.match(line) or DOCTESTS.match(line)
             if m:
+                finish_pass()
                 target = m.group(1)
-                if target in expected:
+                allowed = 2 if target == MAIN and split is not None else 1
+                runs[target] += 1
+                if runs[target] > allowed:
                     raise SystemExit(f"test-outcomes: {path}: target ran twice: {target}")
-                expected[target] = None
-                seen[target] = 0
+                expected = None
+                seen = 0
                 continue
             m = COUNT.match(line)
-            if m and target is not None and expected[target] is None:
-                expected[target] = int(m.group(1))
+            if m and target is not None and expected is None:
+                expected = int(m.group(1))
                 continue
             m = OUTCOME.match(line)
             if m:
@@ -64,13 +115,20 @@ def parse(path):
                 if name in outcomes:
                     raise SystemExit(f"test-outcomes: {path}: two outcomes for {name}")
                 outcomes[name] = m.group(2)
-                seen[target] += 1
-    for target, want in expected.items():
-        if want is None:
-            raise SystemExit(f"test-outcomes: {path}: {target} has no `running N tests` line")
-        if seen[target] != want:
-            raise SystemExit(
-                f"test-outcomes: {path}: {target} ran {want} tests but {seen[target]} outcomes were found")
+                seen += 1
+    finish_pass()
+    if split is not None:
+        if runs[MAIN] != 2:
+            raise SystemExit(f"test-outcomes: {path}: expected two passes for {MAIN}")
+        prefix = f"{MAIN}::"
+        # Libtest adds this annotation to outcomes, but omits it from --list.
+        names = (
+            name.removeprefix(prefix).removesuffix(" - should panic")
+            for name in outcomes
+            if name.startswith(prefix)
+        )
+        if fingerprint(names) != split:
+            raise SystemExit(f"test-outcomes: {path}: {MAIN} split outcomes do not match the test listing")
     if not outcomes:
         raise SystemExit(f"test-outcomes: {path}: no test outcomes found")
     return outcomes
@@ -88,6 +146,9 @@ def read_list(path):
 
 
 def main(argv):
+    if argv == ["expect-main"]:
+        expect_main(sys.stdin)
+        return 0
     if len(argv) in (2, 3) and argv[0] == "list":
         outcomes = parse(argv[1])
         text = "".join(f"{name}\t{outcomes[name]}\n" for name in sorted(outcomes))

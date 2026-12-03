@@ -13,6 +13,7 @@
 #![allow(deprecated)]
 
 use crate::cli_support::*;
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::Filesystem;
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};
@@ -299,7 +300,7 @@ fn delete_refusals_name_their_reason_and_leave_the_image_as_it_was() {
 /// Mount `img` read-write through the library, hand the top level and
 /// the mount to `fill`, and commit whatever it writes.
 fn populate(img: &Path, fill: impl FnOnce(&mut Filesystem, u64)) {
-    let dev = Arc::new(FileDevice::open_rw(img).unwrap());
+    let dev = Arc::new(UnsyncedFile::open_scratch(img));
     let mut fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).unwrap();
     let root = fs.root_inode().unwrap().ino;
     fill(&mut fs, root);

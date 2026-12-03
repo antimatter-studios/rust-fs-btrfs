@@ -74,11 +74,78 @@ HARNESS="$REPO/../fs-linux-test-harness"
 # `--features cli` builds the command-line tools (the `rust-fs-btrfs`
 # target requires it), so every tier reaches their tests. The library a
 # consumer links is built without it, and gains nothing from it.
-if [[ -x "$HARNESS/scripts/vm.sh" ]]; then
-    # The Debian 12 guest, unless the caller chose another config:
-    # `chore test:kernel-new` points this at the Debian 13 one.
-    export FLTH_CONFIG="${FLTH_CONFIG:-$REPO/fs-linux-test-harness.toml}"
-    "$HARNESS/scripts/vm.sh" session cargo test --features cli "$@"
-else
-    cargo test --features cli "$@"
+WRAP=""
+cargo_test() { # an optional wrapper in WRAP, then cargo's arguments
+    if [[ -n "${TEST_SH_DRY:-}" ]]; then
+        echo "would run: ${WRAP:+$WRAP }cargo test --features cli $*"
+    elif [[ -x "$HARNESS/scripts/vm.sh" ]]; then
+        # The Debian 12 guest, unless the caller chose another config:
+        # `chore test:kernel-new` points this at the Debian 13 one.
+        export FLTH_CONFIG="${FLTH_CONFIG:-$REPO/fs-linux-test-harness.toml}"
+        ${WRAP:+"$WRAP"} "$HARNESS/scripts/vm.sh" session cargo test --features cli "$@"
+    else
+        ${WRAP:+"$WRAP"} cargo test --features cli "$@"
+    fi
+}
+
+# FS_BTRFS_TEST_NOSYNC=1: the test files in tests/nosync/modules.txt run in a step of
+# their own whose forced saves do nothing (tests/nosync/), and everything else as it
+# always did. Linux only, and only for a whole tier: a listing, or a test asked for by
+# name, runs once. tests/scripts/nosync-split.sh holds the split.
+first=() quiet=() split=1 after=0 value="" chosen=0 main=0
+for arg in "$@"; do
+    if [[ -n "$value" ]]; then
+        [[ "$value" != --test ]] || chosen=1
+        [[ "$value $arg" != "--test main" ]] || main=1
+        case "$value" in --test) ;; *) quiet+=("$value" "$arg") ;; esac
+        first+=("$value" "$arg"); value=""
+        continue
+    fi
+    case "$arg" in
+        --) after=1; first+=(--); quiet+=(--test main --) ;;
+        --test|--profile|--features|--skip|--test-threads) value="$arg" ;;
+        --lib) chosen=1; first+=("$arg") ;;
+        --test=*) chosen=1; [[ "$arg" != --test=main ]] || main=1; first+=("$arg") ;;
+        --list|--bin|--bins|--bench|--benches|--example|--examples|--doc|--all-targets|-p|--package|--exact) split=0; first+=("$arg") ;;
+        -*) first+=("$arg"); quiet+=("$arg") ;;
+        *) split=0; first+=("$arg") ;;
+    esac
+done
+# The files are modules of the `main` test program: another program, or the library
+# alone, holds none of them.
+[[ "$chosen" = 0 || "$main" = 1 ]] || split=0
+[[ "$after" = 1 ]] || { first+=(--); quiet+=(--test main --); }
+if [[ "${FS_BTRFS_TEST_NOSYNC:-}" != 1 || "$split" = 0 || -n "$value" || "$(uname -s)" != Linux ]]; then
+    cargo_test "$@"
+    exit
 fi
+# A step with no filter would run every test, those that prove saves too, so a list with
+# no name in it is refused, and so is a line that is no name. Nothing has run yet.
+LIST="$REPO/tests/nosync/modules.txt"
+modules="$(awk '{ gsub(/\r/, ""); sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != ""' "$LIST")"
+if [[ -z "$modules" ]]; then
+    echo "test.sh: $LIST names no test file" >&2
+    exit 1
+fi
+# The original tier filters can exclude tests from both passes. Record which
+# main tests they select before adding either pass's filters.
+listing_args=("${quiet[@]}")
+while IFS= read -r module; do
+    if [[ ! "$module" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        echo "test.sh: $LIST: '$module' is not the bare name of a test file" >&2
+        exit 1
+    fi
+    first+=(--skip "suite::$module::")
+    quiet+=("suite::$module::")
+done <<<"$modules"
+if [[ -z "${TEST_SH_DRY:-}" ]]; then
+    if ! listing=$(cargo_test "${listing_args[@]}" --list 2>&1); then
+        printf '%s\n' "$listing" >&2
+        exit 1
+    fi
+    python3 "$REPO/scripts/test-outcomes.py" expect-main <<<"$listing"
+fi
+cargo_test "${first[@]}"
+WRAP=tests/nosync/run.sh
+[[ -n "${TEST_SH_DRY:-}" ]] || WRAP="$REPO/$WRAP"
+cargo_test "${quiet[@]}"

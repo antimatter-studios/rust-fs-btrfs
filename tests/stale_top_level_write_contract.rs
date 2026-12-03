@@ -8,6 +8,8 @@
 //! has nothing to do with the cause. So these tests make sure the blocks have
 //! been reused, then try each write.
 
+use crate::saves::Saves;
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::balance::Balance;
 use fs_btrfs::capi::*;
 use fs_btrfs::error::Error;
@@ -45,7 +47,7 @@ impl Scratch {
         std::fs::File::create(&image)
             .and_then(|f| f.set_len(256 << 20))
             .expect("create the image");
-        let dev = FileDevice::open_rw(&image).expect("open rw");
+        let dev = UnsyncedFile::open_scratch(&image);
         mkfs::format(&dev, &mkfs::Options::default()).expect("format");
         image
     }
@@ -58,7 +60,7 @@ impl Drop for Scratch {
 }
 
 fn mount_rw(image: &Path) -> Filesystem {
-    let dev = Arc::new(FileDevice::open_rw(image).expect("open rw"));
+    let dev = Arc::new(UnsyncedFile::open_scratch(image));
     Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount rw")
 }
 
@@ -143,9 +145,7 @@ fn every_top_level_write_refuses_a_stale_handle() {
         disk,
     } = stale_handle(&image);
     let handle = fs.superblock().generation;
-    let spare = || -> Arc<dyn BlockDevice> {
-        Arc::new(FileDevice::open_rw(&spare).expect("open the spare device"))
-    };
+    let spare = || -> Arc<dyn BlockDevice> { Arc::new(UnsyncedFile::open_scratch(&spare)) };
     let mut discards = 0;
 
     let refusals: Vec<(&str, Option<Error>)> = vec![
@@ -263,6 +263,7 @@ fn a_stale_handle_opened_again_writes() {
 
 #[test]
 fn the_c_abi_refuses_a_stale_handle_with_estale() {
+    let _saves = Saves::counted(4);
     let scratch = Scratch::new("capi");
     let image = scratch.volume("fs.img");
     let Stale { fs, sub, disk, .. } = stale_handle(&image);
@@ -333,6 +334,7 @@ fn the_c_abi_refuses_a_stale_handle_with_estale() {
 
 #[test]
 fn the_c_abi_refuses_a_stale_handle_before_it_resolves_a_path() {
+    let _saves = Saves::counted(2);
     let scratch = Scratch::new("capi-paths");
     let image = scratch.volume("fs.img");
     let Stale { fs, sub, .. } = stale_handle(&image);

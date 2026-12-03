@@ -5,6 +5,7 @@
 // deprecation release (`layers::BtrfsVolume` replaces them).
 #![allow(deprecated)]
 
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::{mkfs, Error, Filesystem};
 use fs_btrfs_test_support::temp_path;
 use fs_core::FileDevice;
@@ -25,7 +26,7 @@ fn truncate_keeps_the_selected_subvolume_through_shrink_and_recursive_growth() {
     std::fs::File::create(&image.0)
         .and_then(|f| f.set_len(128 << 20))
         .unwrap();
-    let dev = Arc::new(FileDevice::open_rw(&image.0).unwrap());
+    let dev = Arc::new(UnsyncedFile::open_scratch(&image.0));
     mkfs::format(dev.as_ref(), &mkfs::Options::default()).unwrap();
     let mut top = Filesystem::mount_rw(dev).unwrap();
     let root = top.lookup_path("/").unwrap().ino;

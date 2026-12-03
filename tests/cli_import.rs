@@ -17,6 +17,7 @@
 #![allow(deprecated)]
 
 use crate::cli_support::*;
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::Filesystem;
 use fs_btrfs_test_support::sha256_hex;
 use fs_core::{BlockDevice, FileDevice};
@@ -56,7 +57,7 @@ fn mount(img: &Path) -> Filesystem {
 }
 
 fn mount_rw(img: &Path) -> Filesystem {
-    let dev = Arc::new(FileDevice::open_rw(img).unwrap());
+    let dev = Arc::new(UnsyncedFile::open_scratch(img));
     Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).unwrap()
 }
 

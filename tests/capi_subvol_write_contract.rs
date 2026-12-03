@@ -6,10 +6,12 @@
 //! C ABI has no entry that creates a subvolume. Every change after that,
 //! and every check of what it left, goes through the C ABI alone.
 
+use crate::saves::Saves;
+use crate::unsynced::UnsyncedFile;
 use fs_btrfs::capi::*;
 use fs_btrfs::{mkfs, Filesystem};
 use fs_btrfs_test_support::temp_path;
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use std::ffi::{c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,10 +39,10 @@ impl Scratch {
         std::fs::File::create(&image)
             .and_then(|f| f.set_len(128 << 20))
             .unwrap();
-        let dev = FileDevice::open_rw(&image).unwrap();
+        let dev = UnsyncedFile::open_scratch(&image);
         mkfs::format(&dev, &mkfs::Options::default()).unwrap();
         drop(dev);
-        let dev = Arc::new(FileDevice::open_rw(&image).unwrap());
+        let dev = Arc::new(UnsyncedFile::open_scratch(&image));
         let mut top = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).unwrap();
         let root = top.lookup_path("/").unwrap().ino;
         top.create(root, b"top-file", 0o644, 0, 0).unwrap();
@@ -128,6 +130,7 @@ fn exists(fs: *mut fs_btrfs_fs, path: &str) -> bool {
 
 #[test]
 fn namespace_changes_and_truncate_through_the_abi_stay_inside_the_subvolume() {
+    let _saves = Saves::counted(16);
     let image = Scratch::new("scope");
     let top = unsafe { fs_btrfs_mount_rw(image.c_path().as_ptr()) };
     assert!(!top.is_null(), "mount rw: {}", last_error());

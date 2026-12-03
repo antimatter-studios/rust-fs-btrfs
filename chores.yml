@@ -689,7 +689,7 @@ tasks:
     # rather than listed here. CI runs this job with no fixtures present,
     # which is what proves the split.
     cmds:
-      - 'EXPECT_OVERFLOW_CHECKS=1 ../rust-fs-core/scripts/tier.sh test:unit unit 1125 70600 -- scripts/test.sh --locked $(scripts/test-targets.sh unit)'
+      - 'EXPECT_OVERFLOW_CHECKS=1 FS_BTRFS_TEST_NOSYNC=1 ../rust-fs-core/scripts/tier.sh test:unit unit 1125 70600 -- scripts/test.sh --locked $(scripts/test-targets.sh unit)'
 
   test:images:
     desc: 'The tests that read a fixture but need no VM — what a host without KVM can still run'
@@ -911,7 +911,7 @@ tasks:
       # suite in #668 measured 1891 / 104526 in the complete guest run
       # (989 passing cases, 2026-10-26). That includes the guest wrapper;
       # 2500 / 140000 gives about 30% beyond it for the native tier (#689).
-      - 'scripts/disk-watch.sh suite ../rust-fs-core/scripts/tier.sh "test:native (whole suite, test profile)" suite 3300 195000 -- env TEST_REST_AFTER_TIERS=1 scripts/test-rest.sh'
+      - 'FS_BTRFS_TEST_NOSYNC=1 scripts/disk-watch.sh suite ../rust-fs-core/scripts/tier.sh "test:native (whole suite, test profile)" suite 3300 195000 -- env TEST_REST_AFTER_TIERS=1 scripts/test-rest.sh'
       - task: test:scripts
       # The command-line tools, built and staged from this checkout, then
       # tested as installed. A separate invocation because test:cli reads
