@@ -478,11 +478,7 @@ pub fn guest_kernel_read_variants(
         );
     };
     inside(base);
-    for variant in variants {
-        for (_, file) in &variant.patches {
-            inside(file);
-        }
-    }
+    let base_len = base.metadata().expect("stat the variant base").len();
 
     let run = Run::new();
     let results = run.dir.join(format!(
@@ -495,8 +491,15 @@ pub fn guest_kernel_read_variants(
     for (index, variant) in variants.iter().enumerate() {
         calls.push_str(&format!("variant {index}"));
         for (offset, file) in &variant.patches {
+            inside(file);
+            let len = file.metadata().expect("stat the variant patch").len();
+            assert!(
+                offset.checked_add(len).is_some_and(|end| end <= base_len),
+                "variant patch {} at {offset} extends beyond the base image",
+                file.display()
+            );
             calls.push_str(&format!(
-                " {offset} {}",
+                " {offset} {} {len}",
                 guest_quote(&file.to_string_lossy())
             ));
         }
@@ -518,16 +521,28 @@ cleanup() {{
     rm -rf "$work"
 }}
 trap cleanup EXIT
-cp --sparse=always "$base" "$work/base"
+# Only the patch ranges may change: both graders have read-only access.
+# Keep one guest-local working image and restore those ranges after grading
+# each cut. The original fixture stays untouched.
+cp --reflink=auto --sparse=always -- "$base" "$work/image"
+apply_patches() {{
+    while [ $# -gt 0 ]; do
+        dd if="$2" of="$work/image" bs=65536 oflag=seek_bytes seek="$1" conv=notrunc status=none
+        shift 3
+    done
+}}
+restore_patches() {{
+    while [ $# -gt 0 ]; do
+        dd if="$base" of="$work/image" bs=65536 iflag=skip_bytes,count_bytes oflag=seek_bytes \
+            skip="$1" seek="$1" count="$3" conv=notrunc status=none
+        shift 3
+    done
+}}
 variant() {{
     out="$res/$1"
     shift
     mkdir -p "$out"
-    cp --sparse=always "$work/base" "$work/image"
-    while [ $# -gt 0 ]; do
-        dd if="$2" of="$work/image" bs=65536 oflag=seek_bytes seek="$1" conv=notrunc status=none
-        shift 2
-    done
+    apply_patches "$@"
     udevadm settle
     btrfs device scan --forget >/dev/null
     dmesg -C
@@ -547,7 +562,7 @@ variant() {{
     c=0
     btrfs check --readonly "$work/image" > "$out/check" 2>&1 || c=$?
     echo "$c" > "$out/check.status"
-    rm -f "$work/image"
+    restore_patches "$@"
 }}
 {calls}btrfs device scan --forget >/dev/null 2>&1 || true
 echo done > "$res/finished""#,
