@@ -358,7 +358,7 @@ pub fn guest_kernel_probe(image: &str, payload: &str) -> KernelProbe {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let script = format!(
         "printf %s {payload} > \"$MNT/probe.txt\"\n\
-         sync\n\
+         sync -f \"$MNT\"\n\
          printf 'readback\\t%s\\n' \"$(cat \"$MNT/probe.txt\")\"",
         payload = guest_quote(payload)
     );
