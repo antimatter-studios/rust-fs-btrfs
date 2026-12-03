@@ -8,6 +8,7 @@ name: Kernel-made dirty-log fixtures
 on:
   pull_request:
     paths:
+      - scripts/ci-ensure-build-packages.sh
       - test-disks/guest-build-images.sh
       - .github/workflows/dirtylog-fixtures.yml
   workflow_dispatch:
@@ -42,9 +43,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Packages the hosted image has
+      - name: Ensure build packages
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl jq
+        run: bash scripts/ci-ensure-build-packages.sh
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
