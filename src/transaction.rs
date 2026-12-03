@@ -596,7 +596,7 @@ impl DataWrite {
     /// Two items of one file can name one extent — a write into the middle
     /// of an extent leaves an item on either side of the new one — and a
     /// write replacing both releases the extent once, not twice (#261).
-    fn released_extents(&self) -> Vec<(u64, u64, Vec<u64>)> {
+    pub(crate) fn released_extents(&self) -> Vec<(u64, u64, Vec<u64>)> {
         let mut out: Vec<(u64, u64, Vec<u64>)> = Vec::new();
         let each = self
             .moves

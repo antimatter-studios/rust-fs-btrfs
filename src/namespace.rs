@@ -887,7 +887,12 @@ impl Filesystem {
         let root = self.planned_root(&plan).ok_or_else(|| {
             Error::UnsupportedFeature("the change's plan does not move the root tree".into())
         })?;
-        let released: i128 = write.releases.iter().map(|r| i128::from(r.old_len)).sum();
+        // Each extent given up, once, however many items named it.
+        let released: i128 = write
+            .released_extents()
+            .iter()
+            .map(|&(_, len, _)| i128::from(len))
+            .sum();
         let added: i128 = write.adds.iter().map(|a| i128::from(a.disk_len)).sum();
         let delta = plan.usage_delta(u64::from(self.sb.nodesize)) - released
             + added
