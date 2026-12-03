@@ -95,6 +95,7 @@ mod suite {
     mod fallocate_kernel;
     mod fixture_magic_validation;
     mod fixtures_present;
+    mod format_support_matrix;
     mod free_space_oracle;
     mod free_space_straddle;
     mod fs_oracle;
