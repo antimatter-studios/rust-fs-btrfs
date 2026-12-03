@@ -57,8 +57,8 @@ use fs_btrfs::inode::FileType;
 use fs_btrfs::super_write::Commit;
 use fs_btrfs::superblock::Superblock;
 use fs_btrfs_test_support::{
-    dump_super, fixture, guest_kernel_read_variants, guest_kernel_write_ok, le64, sha256_hex,
-    temp_path, Variant, VariantVerdict,
+    dump_super, fixture, guest_kernel_read_variants, guest_kernel_write_ok, le64, oracle,
+    sha256_hex, temp_path, Variant, VariantVerdict,
 };
 use fs_core::{BlockDevice, BlockRead, FileDevice, Result as CoreResult};
 
@@ -615,6 +615,146 @@ fn an_interrupted_commit_mounts_as_before_or_after_and_never_between() {
         judged += sweep(name, label);
     }
     assert!(judged >= 16, "only {judged} cuts were judged");
+}
+
+/// A 256 MiB volume from `mkfs.btrfs`, filled by `script` on a kernel mount.
+fn scratch_volume(name: &str, script: &str) -> PathBuf {
+    let dir = PathBuf::from(temp_path!("{name}"));
+    std::fs::create_dir_all(&dir).expect("creating the scratch directory");
+    let image = dir.join("fs.img");
+    std::fs::File::create(&image)
+        .and_then(|f| f.set_len(256 << 20))
+        .expect("creating the scratch image");
+    let made = oracle("mkfs.btrfs")
+        .args(["-q", "-f", "-s", "4096", "-n", "16384", "-O", "no-holes"])
+        .arg(&image)
+        .output();
+    assert!(
+        made.status.success(),
+        "mkfs.btrfs: {}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    guest_kernel_write_ok(&image.to_string_lossy(), name, script);
+    image
+}
+
+/// Interrupt one `write` call after every write the device was given, and
+/// hand each image to the kernel and `btrfs check`: each holds the file as
+/// it was before the call or as it is after it, never part of the write.
+fn sweep_one_write(name: &str, script: &str, file: &str, offset: u64, len: usize) {
+    let image = scratch_volume(name, script);
+    let dev = Overlay::new(&image, Vec::new());
+    let mut fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>)
+        .unwrap_or_else(|error| panic!("[{name}] mounting read-write: {error}"));
+    let ino = fs
+        .lookup_path(&format!("/{file}"))
+        .unwrap_or_else(|error| panic!("[{name}] {file}: {error}"))
+        .ino;
+    let mut expected = fs.read_file(ino).expect("reading the file before");
+    let old = sha256_hex(&expected);
+    let end = offset as usize + len;
+    expected.resize(expected.len().max(end), 0);
+    expected[offset as usize..end].fill(0x5a);
+    let new = sha256_hex(&expected);
+    assert!(
+        dev.ops.lock().unwrap().is_empty(),
+        "[{name}] mount wrote before the tested call"
+    );
+    assert_eq!(
+        fs.write(ino, offset, &vec![0x5a; len])
+            .unwrap_or_else(|error| panic!("[{name}] writing: {error}")),
+        len
+    );
+    drop(fs);
+    let ops = dev.ops.lock().unwrap().clone();
+    // Each committed transaction publishes one primary superblock. This
+    // checks the one-transaction requirement as well as the cut verdicts.
+    let primary_writes = ops.iter().filter(|op| matches!(op, Op::Write(at, bytes) if *at == SUPER_COPIES[0] && bytes.len() == SUPER_LEN)).count();
+    assert_eq!(primary_writes, 1, "[{name}] expected one transaction");
+
+    // Cut 0 is the untouched image; cut n holds the first n writes.
+    let dir = PathBuf::from(temp_path!("{name}-patches"));
+    std::fs::create_dir_all(&dir).expect("creating the patch directory");
+    let mut patches = Vec::new();
+    let mut variants = vec![Variant {
+        label: "before any write".into(),
+        patches: Vec::new(),
+    }];
+    for op in &ops {
+        let Op::Write(at, bytes) = op else { continue };
+        let path = dir.join(format!("patch-{}.bin", patches.len()));
+        std::fs::write(&path, bytes).expect("writing a patch");
+        patches.push((*at, path));
+        variants.push(Variant {
+            label: format!("after write {} at {at:#x}", patches.len()),
+            patches: patches.clone(),
+        });
+    }
+    let verdicts = guest_kernel_read_variants(&image, &variants, KERNEL_REPORT);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(image.parent().expect("the image's directory"));
+    assert_eq!(verdicts.len(), variants.len());
+
+    let mut failures = Vec::new();
+    let mut seen_new = false;
+    for (n, verdict) in verdicts.iter().enumerate() {
+        if !verdict.mounted || verdict.report_status != 0 {
+            failures.push(format!(
+                "{}: the kernel did not read it: {}",
+                verdict.label, verdict.mount_error
+            ));
+            continue;
+        }
+        let report = parse_report(&verdict.report);
+        match report.get(file) {
+            Some(hash) if *hash == new => seen_new = true,
+            Some(hash) if *hash == old && n + 1 < verdicts.len() => {}
+            other => failures.push(format!(
+                "{}: {file} is neither wholly old nor, at the end, wholly new: {other:?}",
+                verdict.label
+            )),
+        }
+        if verdict.check_status != 0 || !skipped(&verdict.check_output).is_empty() {
+            failures.push(format!(
+                "{}: btrfs check --readonly exited {}:\n{}",
+                verdict.label, verdict.check_status, verdict.check_output
+            ));
+        }
+    }
+    assert!(seen_new, "[{name}] no cut showed the write");
+    assert!(
+        failures.is_empty(),
+        "[{name}] an interrupted write left an image read wrongly:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
+/// A write spanning a regular extent and the preallocated item after it
+/// (#641), and a growing one spanning a kept preallocated item's end and the
+/// file's end, each commit in one transaction: cut anywhere, including where
+/// each was once committed in two halves, the file is all old or all new.
+#[test]
+fn an_interrupted_write_across_preallocation_is_all_old_or_all_new() {
+    sweep_one_write(
+        "crash-span-regular-prealloc",
+        "head -c 16384 /dev/zero | tr '\\000' '\\101' > \"$MNT/f\"\n\
+         sync\n\
+         fallocate -o 16384 -l 65536 \"$MNT/f\"\n\
+         sync\n",
+        "f",
+        8192,
+        16384,
+    );
+    sweep_one_write(
+        "crash-span-prealloc-end",
+        "head -c 16384 /dev/zero | tr '\\000' '\\101' > \"$MNT/f\"\n\
+         sync\n\
+         fallocate -n -o 16384 -l 16384 \"$MNT/f\"\n\
+         sync\n",
+        "f",
+        24576,
+        16384,
+    );
 }
 
 /// What the fixture's recipe wrote (test-disks/guest-build-images.sh,

@@ -351,10 +351,13 @@ impl Filesystem {
                 let first = usize::try_from(at - offset).map_err(|_| {
                     Error::UnsupportedFeature(format!("a write of {} bytes", data.len()))
                 })?;
-                let before = self.write_cow(inode, offset, &data[..first], false)?;
-                let inode = self.read_inode(ino)?;
-                let after = self.write_cow(&inode, at, &data[first..], false)?;
-                return Ok(before + after);
+                // Both sides publish as one transaction (#641).
+                return self.in_one_transaction(|fs| {
+                    let before = fs.write_cow(inode, offset, &data[..first], false)?;
+                    let inode = fs.read_inode(ino)?;
+                    let after = fs.write_cow(&inode, at, &data[first..], false)?;
+                    Ok(before + after)
+                });
             }
             if let Some(written) = self.write_prealloc(inode, offset, data, summed)? {
                 return Ok(written);
@@ -415,16 +418,20 @@ impl Filesystem {
                 return Ok(None);
             }
             self.prealloc_write_refusal(ino, from, stop)?;
-            if tail {
+            if !tail {
+                return self.write_prealloc(inode, offset, data, summed);
+            }
+            // The zeroing and the write publish as one transaction (#641).
+            return self.in_one_transaction(|fs| {
                 let zeros = vec![0u8; (next_after_size - inode.size) as usize];
                 let keep_size = Copying {
                     keep_size: true,
                     ..Copying::default()
                 };
-                self.write_cow_copying(inode, inode.size, &zeros, false, keep_size)?;
-            }
-            let inode = self.read_inode(ino)?;
-            return self.write_prealloc(&inode, offset, data, summed);
+                fs.write_cow_copying(inode, inode.size, &zeros, false, keep_size)?;
+                let inode = fs.read_inode(ino)?;
+                fs.write_prealloc(&inode, offset, data, summed)
+            });
         }
         if let Some(at) = self.prealloc_end_within(ino, offset, end)? {
             return self.write_cow_in_two(inode, offset, data, at).map(Some);
@@ -455,20 +462,22 @@ impl Filesystem {
         self.prealloc_write_refusal(ino, reach.at, stop)?;
         if sectors {
             let before = (reach.at - offset) as usize;
-            let written = self.write_cow_copying(
-                inode,
-                offset,
-                &data[..before],
-                false,
-                Copying {
-                    sectors: true,
-                    ..Copying::default()
-                },
-            )?;
-            let inode = self.read_inode(ino)?;
-            return self
-                .write_cow(&inode, reach.at, &data[before..], false)
-                .map(|after| Some(written + after));
+            // Both sides publish as one transaction (#641).
+            return self.in_one_transaction(|fs| {
+                let written = fs.write_cow_copying(
+                    inode,
+                    offset,
+                    &data[..before],
+                    false,
+                    Copying {
+                        sectors: true,
+                        ..Copying::default()
+                    },
+                )?;
+                let inode = fs.read_inode(ino)?;
+                fs.write_cow(&inode, reach.at, &data[before..], false)
+                    .map(|after| Some(written + after))
+            });
         }
         self.write_cow_in_two(inode, offset, data, reach.at)
             .map(Some)
@@ -484,10 +493,13 @@ impl Filesystem {
     ) -> Result<usize> {
         let first = usize::try_from(at - offset)
             .map_err(|_| Error::UnsupportedFeature(format!("a write of {} bytes", data.len())))?;
-        let before = self.write_cow(inode, offset, &data[..first], false)?;
-        let inode = self.read_inode(inode.ino)?;
-        let after = self.write_cow(&inode, at, &data[first..], false)?;
-        Ok(before + after)
+        // Both sides publish as one transaction (#641).
+        self.in_one_transaction(|fs| {
+            let before = fs.write_cow(inode, offset, &data[..first], false)?;
+            let inode = fs.read_inode(inode.ino)?;
+            let after = fs.write_cow(&inode, at, &data[first..], false)?;
+            Ok(before + after)
+        })
     }
 
     /// Write `data` at `offset` to new extents, as [`Filesystem::write`]
