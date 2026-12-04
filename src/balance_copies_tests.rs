@@ -28,6 +28,8 @@ const PROFILES: [(ChunkProfile, usize); 4] = [
 enum Fault {
     /// Every read fails.
     Unreadable,
+    /// The first `n` reads are good and every later one fails.
+    UnreadableAfter(usize),
     /// The first `n` reads are good and every later one returns other bytes.
     StaleAfter(usize),
 }
@@ -41,6 +43,12 @@ struct Faulty {
     reads: AtomicUsize,
     longest: AtomicUsize,
     bulk: AtomicUsize,
+    /// Reads that do not start and end at a sector.
+    unaligned: AtomicUsize,
+}
+
+fn unreadable() -> fs_core::Error {
+    std::io::Error::other("the sector cannot be read").into()
 }
 
 impl BlockRead for Faulty {
@@ -50,6 +58,9 @@ impl BlockRead for Faulty {
         if buf.len() > 64 * 1024 {
             self.bulk.fetch_add(buf.len(), Ordering::Relaxed);
         }
+        if !offset.is_multiple_of(SECTOR as u64) || !buf.len().is_multiple_of(SECTOR) {
+            self.unaligned.fetch_add(1, Ordering::Relaxed);
+        }
         let Some((at, fault)) = self.at else {
             return Ok(());
         };
@@ -58,7 +69,9 @@ impl BlockRead for Faulty {
         }
         let before = self.reads.fetch_add(1, Ordering::Relaxed);
         match fault {
-            Fault::Unreadable => Err(std::io::Error::other("the sector cannot be read").into()),
+            Fault::Unreadable => Err(unreadable()),
+            Fault::UnreadableAfter(n) if before >= n => Err(unreadable()),
+            Fault::UnreadableAfter(_) => Ok(()),
             Fault::StaleAfter(n) if before >= n => {
                 buf[(at - offset) as usize] ^= 0xff;
                 Ok(())
@@ -91,6 +104,7 @@ fn open(image: &ScratchImage, at: Option<(u64, Fault)>) -> Arc<Faulty> {
         reads: AtomicUsize::new(0),
         longest: AtomicUsize::new(0),
         bulk: AtomicUsize::new(0),
+        unaligned: AtomicUsize::new(0),
     })
 }
 
@@ -557,6 +571,16 @@ fn a_copy_that_changes_after_a_batch_moved_keeps_the_rest_in_the_old_group() {
     for i in 0..count {
         assert_eq!(fs.read_path(&format!("/f{i:03}")).unwrap(), data);
     }
+    drop(fs);
+    // The copy is good again, and the move is tried again.
+    let mut fs = pool.mount();
+    pool.move_data(&mut fs).unwrap();
+    pool.assert_moved(&fs, "retry");
+    drop(fs);
+    let fs = pool.mount();
+    for i in 0..count {
+        assert_eq!(fs.read_path(&format!("/f{i:03}")).unwrap(), data);
+    }
 }
 
 #[test]
@@ -575,4 +599,223 @@ fn a_large_extent_is_compared_in_pieces_once_before_the_move() {
     assert!(longest <= Some(MIB as usize), "{longest:?}");
     // Each copy is read once before the move and once during it.
     assert_eq!(bulk as u64, 4 * len);
+}
+
+/// Two files naming one extent: "a", cut to `size`, and "b", all of it.
+fn cloned(fs: &mut Filesystem, len: usize, size: u64) -> (u64, u64) {
+    let a = new_file(fs, "a", &content(len));
+    let b = new_file(fs, "b", b"");
+    fs.clone_range(a, 0, b, 0, len as u64).unwrap();
+    fs.truncate(a, size).unwrap();
+    assert_eq!(extent_of(fs, a), extent_of(fs, b));
+    (a, b)
+}
+
+#[test]
+fn files_sharing_an_extent_that_fills_its_group_and_ending_apart_move() {
+    for (profile, copies) in PROFILES {
+        let (pool, mut fs) = Pool::new(profile, copies);
+        let len = 8 * MIB as usize;
+        cloned(&mut fs, len, SECTOR as u64 + 100);
+        drop(fs);
+        let (mut fs, devices) = pool.mount_faulty(None);
+        for device in &devices {
+            device.unaligned.store(0, Ordering::Relaxed);
+            device.longest.store(0, Ordering::Relaxed);
+        }
+        pool.move_data(&mut fs)
+            .unwrap_or_else(|e| panic!("{profile:?}: {e:?}"));
+        pool.assert_moved(&fs, "shared extent");
+        for device in &devices {
+            assert_eq!(device.unaligned.load(Ordering::Relaxed), 0, "{profile:?}");
+            assert!(device.longest.load(Ordering::Relaxed) <= MIB as usize);
+        }
+        drop(fs);
+        let fs = pool.mount();
+        assert!(fs.read_path("/a").unwrap() == content(len)[..SECTOR + 100]);
+        assert!(fs.read_path("/b").unwrap() == content(len));
+    }
+}
+
+#[test]
+fn a_bad_sector_after_an_extent_shared_by_files_ending_apart_does_not_refuse() {
+    for (profile, copies) in PROFILES {
+        for copy in 0..copies {
+            let (pool, mut fs) = Pool::new(profile, copies);
+            let len = 4 * SECTOR;
+            let (a, _) = cloned(&mut fs, len, SECTOR as u64 + 100);
+            let (at, extent_len) = extent_of(&fs, a);
+            let m = fs.chunk_map().map_mirror(at + extent_len, copy).unwrap();
+            drop(fs);
+            let fault = (m.devid, m.physical, Fault::Unreadable);
+            let (mut fs, _) = pool.mount_faulty(Some(fault));
+            pool.move_data(&mut fs)
+                .unwrap_or_else(|e| panic!("{profile:?}, copy {copy}: {e}"));
+            pool.assert_moved(&fs, "bad sector after");
+            assert_eq!(fs.read_path("/b").unwrap(), content(len));
+        }
+    }
+}
+
+#[test]
+fn bytes_of_a_shared_extent_are_compared_up_to_the_longest_owner() {
+    let size = SECTOR + 100;
+    let long = 3 * SECTOR + 50;
+    // The byte that differs, and the file it is refused for.
+    for (byte, owner) in [
+        (SECTOR + 99, Some("a")),
+        (size, Some("b")),
+        (2 * SECTOR - 1, Some("b")),
+        (2 * SECTOR, Some("b")),
+        (long - 1, Some("b")),
+        (long, None),
+    ] {
+        for copy in 0..2 {
+            let (pool, mut fs) = Pool::new(ChunkProfile::Raid1, 2);
+            let (a, b) = cloned(&mut fs, 4 * SECTOR, size as u64);
+            fs.truncate(b, long as u64).unwrap();
+            let at = extent_of(&fs, a).0 + byte as u64;
+            let sector = at / SECTOR as u64 * SECTOR as u64;
+            pool.flip(&fs, at, copy);
+            drop(fs);
+            let before = pool.snapshots();
+            let mut fs = pool.mount();
+            let context = format!("byte {byte}, copy {copy}");
+            let result = pool.move_data(&mut fs);
+            let Some(owner) = owner else {
+                result.unwrap_or_else(|e| panic!("{context}: {e}"));
+                assert_eq!(fs.read_path("/a").unwrap(), content(size));
+                assert_eq!(fs.read_path("/b").unwrap(), content(long));
+                continue;
+            };
+            let ino = if owner == "a" { a } else { b };
+            assert_refused(result, &fs, (owner, ino, b""), sector, &context);
+            pool.assert_unchanged(&before, &context);
+        }
+    }
+}
+
+#[test]
+fn bytes_only_a_snapshot_reads_are_compared() {
+    let data = content(4 * SECTOR);
+    for bad in [None, Some(2 * SECTOR as u64 - 1), Some(3 * SECTOR as u64)] {
+        let (pool, mut fs) = Pool::new(ChunkProfile::Raid1, 2);
+        let ino = new_file(&mut fs, "shared", &data);
+        let top = fs.read_inode(TOP).unwrap().ino;
+        let tree = fs
+            .create_snapshot(objectid::FS_TREE, top, b"snap", false)
+            .unwrap();
+        fs.truncate(ino, SECTOR as u64 + 100).unwrap();
+        let at = extent_of(&fs, ino).0;
+        if let Some(byte) = bad {
+            pool.flip(&fs, at + byte, 1);
+        }
+        drop(fs);
+        let before = pool.snapshots();
+        let mut fs = pool.mount();
+        let result = pool.move_data(&mut fs);
+        let Some(byte) = bad else {
+            result.unwrap();
+            pool.assert_moved(&fs, "snapshot");
+            assert_eq!(fs.read_path("/shared").unwrap(), data[..SECTOR + 100]);
+            assert_eq!(fs.read_path("/snap/shared").unwrap(), data);
+            continue;
+        };
+        let why = format!("{result:?}");
+        assert!(
+            why.contains(&format!("inode {ino} of tree {tree}")),
+            "{why}"
+        );
+        let sector = at + byte / SECTOR as u64 * SECTOR as u64;
+        assert_refused(result, &fs, ("shared", ino, &data), sector, "snapshot");
+        pool.assert_unchanged(&before, "snapshot");
+    }
+}
+
+#[test]
+fn only_the_sectors_without_checksums_are_compared() {
+    let data = content(4 * SECTOR);
+    let (with, without) = data.split_at(2 * SECTOR);
+    for copy in 0..2 {
+        for (byte, refused) in [(0, false), (2 * SECTOR - 1, false), (2 * SECTOR, true)] {
+            let (pool, mut fs) = Pool::new(ChunkProfile::Raid1, 2);
+            let ino = new_file(&mut fs, "mixed", b"");
+            fs.fallocate(ino, 0, data.len() as u64, false).unwrap();
+            let flags = fs.read_inode(ino).unwrap().flags;
+            fs.write(ino, with.len() as u64, without).unwrap();
+            set_flags(&mut fs, ino, flags & !INODE_NODATASUM);
+            fs.write(ino, 0, with).unwrap();
+            set_flags(&mut fs, ino, flags);
+            let (at, len) = extent_of(&fs, ino);
+            assert_eq!(len, data.len() as u64);
+            assert_eq!(fs.data_digests(at, len).unwrap().len(), 2);
+            pool.flip(&fs, at + byte as u64, copy);
+            drop(fs);
+            let before = pool.snapshots();
+            let mut fs = pool.mount();
+            let context = format!("byte {byte}, copy {copy}");
+            let result = pool.move_data(&mut fs);
+            if refused {
+                let at = at + byte as u64;
+                assert_refused(result, &fs, ("mixed", ino, &data), at, &context);
+                pool.assert_unchanged(&before, &context);
+            } else {
+                result.unwrap_or_else(|e| panic!("{context}: {e}"));
+                pool.assert_moved(&fs, &context);
+                assert_eq!(fs.read_path("/mixed").unwrap(), data, "{context}");
+                let new = extent_of(&fs, ino).0;
+                for copy in 0..2 {
+                    let mut held = vec![0u8; data.len()];
+                    fs.read_mirror_unverified(new, copy, &mut held).unwrap();
+                    assert_eq!(held, data, "{context}, new copy {copy}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_sector_with_one_copy_refuses_the_move() {
+    let (pool, mut fs) = Pool::new(ChunkProfile::Single, 1);
+    let data = content(3 * SECTOR);
+    let ino = new_file(&mut fs, "nodatasum", &data);
+    let sector = extent_of(&fs, ino).0 + SECTOR as u64;
+    let m = fs.chunk_map().map_mirror(sector, 0).unwrap();
+    drop(fs);
+    let before = pool.snapshots();
+    let (mut fs, _) = pool.mount_faulty(Some((m.devid, m.physical, Fault::Unreadable)));
+    let result = fs.relocate_block_group(pool.group.start, None).map(drop);
+    assert_refused(result, &fs, ("nodatasum", ino, &data), sector, "one copy");
+    pool.assert_unchanged(&before, "one copy");
+    drop(fs);
+    let mut fs = pool.mount();
+    fs.relocate_block_group(pool.group.start, None).unwrap();
+    pool.assert_moved(&fs, "one good copy");
+    assert_eq!(fs.read_path("/nodatasum").unwrap(), data);
+}
+
+#[test]
+fn a_copy_that_becomes_unreadable_during_the_move_is_named() {
+    for (profile, copies) in PROFILES {
+        for copy in 0..copies {
+            let (pool, mut fs) = Pool::new(profile, copies);
+            let data = content(3 * SECTOR);
+            let ino = new_file(&mut fs, "nodatasum", &data);
+            let sector = extent_of(&fs, ino).0 + SECTOR as u64;
+            let m = fs.chunk_map().map_mirror(sector, copy).unwrap();
+            drop(fs);
+            // The check before the move reads the sector once.
+            let fault = (m.devid, m.physical, Fault::UnreadableAfter(1));
+            let (mut fs, _) = pool.mount_faulty(Some(fault));
+            let context = format!("{profile:?}, copy {copy} becoming unreadable");
+            let result = pool.move_data(&mut fs);
+            assert_refused(result, &fs, ("nodatasum", ino, &data), sector, &context);
+            drop(fs);
+            let mut fs = pool.mount();
+            assert_eq!(extent_of(&fs, ino).0, sector - SECTOR as u64, "{context}");
+            pool.move_data(&mut fs).unwrap();
+            pool.assert_moved(&fs, &context);
+            assert_eq!(fs.read_path("/nodatasum").unwrap(), data, "{context}");
+        }
+    }
 }

@@ -714,7 +714,18 @@ impl Filesystem {
             while done < e.len {
                 let n = (e.len - done).min(COPY_PIECE);
                 let mut buf = vec![0u8; n as usize];
-                self.read_data_verified(e.at + done, &mut buf, true)?;
+                if let Err(why) = self.read_data_verified(e.at + done, &mut buf, true) {
+                    // Name the file when its first copy cannot be read. No
+                    // other copy stands in for it: nothing vouches for one.
+                    for range in &unsummed {
+                        let from = range.from.max(done);
+                        let to = range.to.min(done + n);
+                        if from < to {
+                            self.read_one_copy(e, range, from..to, 0)?;
+                        }
+                    }
+                    return Err(why);
+                }
                 // The copies were equal before the first group moved; one
                 // that changed since is not copied (#894).
                 for range in &unsummed {
@@ -965,11 +976,11 @@ impl Filesystem {
             for range in self.unsummed_ranges(e)? {
                 let mut at = range.from;
                 while at < range.to {
-                    let n = (range.to - at).min(COPY_PIECE);
-                    let mut first = vec![0u8; self.whole_sectors(n)];
-                    self.read_one_copy(e, &range, at, 0, &mut first)?;
-                    self.refuse_other_copies(e, &range, at, &first[..n as usize])?;
-                    at += n;
+                    // Every piece after the first starts at a sector.
+                    let end = (at / COPY_PIECE * COPY_PIECE + COPY_PIECE).min(range.to);
+                    let first = self.read_one_copy(e, &range, at..end, 0)?;
+                    self.refuse_other_copies(e, &range, at, &first)?;
+                    at = end;
                 }
             }
         }
@@ -985,9 +996,9 @@ impl Filesystem {
         at: u64,
         expected: &[u8],
     ) -> Result<()> {
-        let mut other = vec![0u8; self.whole_sectors(expected.len() as u64)];
+        let end = at + expected.len() as u64;
         for mirror in 1..self.map.mirrors_at(e.at + at)? {
-            self.read_one_copy(e, range, at, mirror, &mut other)?;
+            let other = self.read_one_copy(e, range, at..end, mirror)?;
             if let Some(i) = expected.iter().zip(&other).position(|(a, b)| a != b) {
                 let differs = e.at + at + i as u64;
                 return Err(Error::UnsupportedFeature(format!(
@@ -1001,19 +1012,26 @@ impl Filesystem {
         Ok(())
     }
 
-    /// Copy `mirror` of `buf.len()` bytes at `at`, an offset into `e` in
-    /// `range`, from the devices that hold that copy and no other.
+    /// Copy `mirror` of the bytes `wanted`, offsets into `e` in `range`,
+    /// from the devices that hold that copy and no other.
+    ///
+    /// Whole sectors are read, which is what a raw device reads: the ones
+    /// `wanted` is in, and so never past the end of the extent.
     fn read_one_copy(
         &self,
         e: &DataExtent,
         range: &UnsummedRange,
-        at: u64,
+        wanted: std::ops::Range<u64>,
         mirror: usize,
-        buf: &mut [u8],
-    ) -> Result<()> {
+    ) -> Result<Vec<u8>> {
+        let sector = u64::from(self.sb.sectorsize).max(1);
+        let start = self.sector_of(e.at + wanted.start);
+        let skip = (e.at + wanted.start - start) as usize;
+        let end = (e.at + wanted.end).next_multiple_of(sector);
+        let mut buf = vec![0u8; (end - start) as usize];
         let mut done = 0usize;
         while done < buf.len() {
-            let logical = e.at + at + done as u64;
+            let logical = start + done as u64;
             let m = self.map.map_mirror(logical, mirror)?;
             let n = (m.len as usize).min(buf.len() - done);
             if n == 0 {
@@ -1022,7 +1040,6 @@ impl Filesystem {
             let span = &mut buf[done..done + n];
             if let Err(why) = self.read_element(m.devid, m.physical, span) {
                 // A failed read does not say where, so each sector is tried.
-                let sector = u64::from(self.sb.sectorsize).max(1);
                 let mut bad = 0u64;
                 while bad < n as u64 {
                     let step = (sector - (logical + bad) % sector).min(n as u64 - bad);
@@ -1043,12 +1060,9 @@ impl Filesystem {
             }
             done += n;
         }
-        Ok(())
-    }
-
-    /// `len` rounded up to whole sectors, which is what a raw device reads.
-    fn whole_sectors(&self, len: u64) -> usize {
-        len.next_multiple_of(u64::from(self.sb.sectorsize).max(1)) as usize
+        buf.drain(..skip);
+        buf.truncate((wanted.end - wanted.start) as usize);
+        Ok(buf)
     }
 
     /// The address of the sector `logical` is in.
