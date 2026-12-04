@@ -12,7 +12,7 @@ use crate::superblock::le64;
 use crate::transaction::{DataWrite, ItemEdit};
 use crate::{mkfs, Filesystem, Result};
 use fs_btrfs_test_support::{assert_image_unchanged, scratch_image, snapshot_image, ScratchImage};
-use fs_core::FileDevice;
+use fs_core::{BlockDevice, FileDevice};
 use std::sync::Arc;
 
 const SECTOR: u64 = 4096;
@@ -514,4 +514,29 @@ fn a_file_grown_past_its_last_sector_is_one_commit() {
     want.resize(100_000, 0);
     assert_eq!(fs.read_file(inline).unwrap(), want);
     assert_eq!(le64(&fs.raw_inode(inline).unwrap(), io::NBYTES), 4096);
+}
+
+/// A device whose start cannot be read may hold a volume.
+#[test]
+fn a_device_whose_start_cannot_be_read_is_not_called_empty() {
+    struct Unreadable(u64);
+    impl fs_core::BlockRead for Unreadable {
+        fn read_at(&self, _: u64, _: &mut [u8]) -> fs_core::Result<()> {
+            Err(fs_core::Error::Io(std::io::Error::other("bad sector")))
+        }
+        fn size_bytes(&self) -> u64 {
+            self.0
+        }
+    }
+    impl BlockDevice for Unreadable {}
+    assert!(mkfs::existing_signature(&Unreadable(128 << 20)).is_some());
+
+    // A volume whose first superblock is gone is found by its second.
+    let (image, fs) = volume("refused-format");
+    drop(fs);
+    let dev = FileDevice::open_rw(image.path()).unwrap();
+    dev.write_at(65_536, &[0; 4096]).unwrap();
+    assert_eq!(mkfs::existing_signature(&dev), Some("a Btrfs filesystem"));
+    dev.write_at(64 << 20, &[0; 4096]).unwrap();
+    assert_eq!(mkfs::existing_signature(&dev), None);
 }
