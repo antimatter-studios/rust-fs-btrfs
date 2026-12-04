@@ -80,4 +80,7 @@ lowest="$(cat "$lowest_file" 2>/dev/null || true)"
 # The last sample can be a second old, and COMMAND's end may be the lowest of all.
 case "$after" in '' | *[!0-9]*) ;; *) { [ -n "$lowest" ] && [ "$lowest" -le "$after" ]; } || lowest="$after" ;; esac
 echo "disk: $label: ${before:-unknown} MB free before, ${lowest:-unknown} MB at the lowest, ${after:-unknown} MB after"
+# What the job wrote to disk up to here, when scripts/job-writes.sh was started
+# (CI's x86_64 test job, #848): one line more, and nothing anywhere else.
+bash "$(dirname "${BASH_SOURCE[0]}")/job-writes.sh" mark "$label"
 exit "$status"

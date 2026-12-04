@@ -15,6 +15,8 @@ sandbox="$(mktemp -d "$REPO/tmp/disk-watch.XXXXXX")"
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/bin"
 export DISK_WATCH_FREE="$sandbox/free" DISK_WATCH_INTERVAL=0.1
+# The CI job that runs this measures its writes per tier; these runs are not tiers.
+export JOB_WRITES_STATE="$sandbox/no-job-writes"
 cat >"$sandbox/bin/df" <<'EOF'
 #!/usr/bin/env bash
 echo "Filesystem 1048576-blocks Used Available Capacity Mounted on"
