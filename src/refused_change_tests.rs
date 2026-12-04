@@ -251,3 +251,23 @@ fn a_trim_never_discards_an_extent_in_use() {
     assert!(why.contains("free-space tree"), "{why}");
     assert!(discarded.is_empty(), "{discarded:?}");
 }
+
+/// An extent whose record is lost is still in use, says the free-space tree.
+#[test]
+fn an_extent_whose_record_is_lost_is_not_given_out() {
+    let (image, mut fs) = volume("refused-lost-record");
+    let kept = file(&mut fs, "kept", 0x41, 65_536);
+    let other = file(&mut fs, "other", 0, 0);
+    let at = bytenr(&fs, kept);
+    damage(
+        &mut fs,
+        vec![(
+            objectid::EXTENT_TREE,
+            ItemEdit::Delete(key(at, key_type::EXTENT_ITEM, 65_536)),
+        )],
+    );
+    let why = refused(&image, &mut fs, "write", |fs| {
+        fs.write(other, 0, &[0x5a; 65_536])
+    });
+    assert!(why.contains("free-space tree"), "{why}");
+}

@@ -878,7 +878,7 @@ impl Filesystem {
             .collect();
         groups.sort_by_key(|g| self.on_leaving_device(g));
 
-        for runs in self.free_extents_by_group(&groups)? {
+        for (group, runs) in groups.iter().zip(self.free_extents_by_group(&groups)?) {
             for run in runs {
                 let mut at = run.start.next_multiple_of(nodesize);
                 while at + nodesize <= run.end() {
@@ -886,6 +886,7 @@ impl Filesystem {
                         && !self.is_pinned(at, nodesize)
                         && !self.on_superblock_copy(at, nodesize)?
                     {
+                        self.refuse_cached_in_use(group, at, nodesize)?;
                         return Ok(at);
                     }
                     at += nodesize;

@@ -349,9 +349,14 @@ impl Filesystem {
         let mut out: Vec<FreeExtent> = Vec::new();
         let mut err = None;
 
-        tree.for_each(root, &mut |key: &DiskKey, data: &[u8]| {
-            if key.objectid < group.start || key.objectid >= group.end() {
-                return Ok(true);
+        let first = DiskKey {
+            objectid: group.start,
+            key_type: 0,
+            offset: 0,
+        };
+        tree.for_each_from(root, &first, &mut |key: &DiskKey, data: &[u8]| {
+            if key.objectid >= group.end() {
+                return Ok(false);
             }
             match key.key_type {
                 key_type::FREE_SPACE_INFO if data.len() >= free_space_info::SIZE => {
@@ -429,6 +434,27 @@ impl Filesystem {
         // Adjacent runs come out of a bitmap already merged, but a
         // bitmap item and an extent item can abut across a boundary.
         Ok(Some(merge_adjacent(out)))
+    }
+
+    /// Refuse `[at, at + len)` of `group` unless the free-space tree, where
+    /// there is a valid one, calls all of it free as well.
+    ///
+    /// The extent tree decides what is free; where a record in it is lost,
+    /// the free-space tree still says that its bytes are in use, and giving
+    /// them out would write over another file.
+    pub(crate) fn refuse_cached_in_use(&self, group: &BlockGroup, at: u64, len: u64) -> Result<()> {
+        if !self.sb.has_free_space_tree() {
+            return Ok(());
+        }
+        match self.cached_free_extents(group)? {
+            Some(free) if !free.iter().any(|r| r.start <= at && at + len <= r.end()) => {
+                Err(Error::UnsupportedFeature(format!(
+                    "the extent tree calls the {len} bytes at {at} free and the free-space \
+                     tree does not, so something may still be stored there"
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Walk the extent tree, handing every item to `visit`.
@@ -719,6 +745,9 @@ impl Filesystem {
                             },
                         ],
                     );
+                    if let Some(group) = groups.iter().find(|g| g.contains(at)) {
+                        self.refuse_cached_in_use(group, at, len)?;
+                    }
                     out.push(at);
                     continue 'next;
                 }
