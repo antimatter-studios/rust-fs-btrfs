@@ -27,6 +27,7 @@ use clap::{value_parser, Arg, ArgAction, ArgMatches, Command as Cmd};
 
 use super::device;
 use super::trial::Trial;
+pub(super) use super::errors::{btrfs_error, show, state_error};
 use fs_btrfs::balance::Balance;
 use fs_btrfs::inode::{FileType, Inode};
 use fs_btrfs::superblock::{compat_ro, incompat};
@@ -302,16 +303,20 @@ fn command() -> Cmd {
                      (rust-fs-btrfs#261).\n\n\
                      --atomic replaces the file instead of writing into it, at any length: \
                      the new contents are written to a new file beside it, \
-                     .fs-btrfs-write-PID.partial, with its mode, owner and extended \
-                     attributes, and renamed over it in one committed transaction, so a crash \
-                     leaves PATH holding exactly the old contents or the new ones. A crash \
-                     before the rename can leave the staged file beside it, which rm \
-                     removes. --atomic refuses with exit 3, before opening TARGET for \
-                     writing, a file with several names (renaming over one would leave the \
-                     others on the old contents), a file whose inode flags a new file in its \
-                     directory would not take, a NODATACOW file given any bytes, which this \
-                     library cannot write into a new file yet (rust-fs-btrfs#900), and --at, \
-                     which writes in place.",
+                     .fs-btrfs-write-PID-RANDOM.partial, created 0600 without set-id bits, \
+                     then given the old file's extended attributes and mode, and renamed over \
+                     it in one committed transaction, so a crash leaves PATH holding exactly \
+                     the old contents or the new ones. The replacement keeps the old file's \
+                     mode, owner and extended attributes; it is a new inode, and its access, \
+                     modification, change and creation times are new (modification when its \
+                     contents were complete, change at the rename). A crash before the \
+                     rename can leave the staged file beside it, which rm removes. --atomic \
+                     refuses with exit 3, before opening TARGET for writing, a file with \
+                     several names (renaming over one would leave the others on the old \
+                     contents), a file whose inode flags a new file in its directory would \
+                     not take, a NODATACOW file given any bytes, which this library cannot \
+                     write into a new file yet (rust-fs-btrfs#900), and --at, which writes in \
+                     place; a path ending in / exits 2.",
                 ),
         )
         .subcommand(
@@ -1634,41 +1639,12 @@ fn refuse_non_empty(fs: &Filesystem, dir: u64, name: &[u8], path: &[u8]) -> Resu
     }
 }
 
-/// A byte string for a person to read. Never fed back into a lookup:
-/// two distinct names can show the same.
-pub(super) fn show(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// A library error about `what`: exit 3 when the library refused (it
-/// cannot do this, or will not), exit 1 when something failed.
-pub(super) fn btrfs_error(what: &[u8], e: Error) -> CliError {
-    let message = format!("{}: {e}", show(what));
-    match e {
-        Error::UnsupportedFeature(_) | Error::ReadOnly => CliError::refused(message),
-        _ => CliError::failed(message),
-    }
-}
-
 /// A reading verb's path lookup: a path that does not exist is
 /// rust-fs-core's `not_found` kind, exit 1, which a script matches whatever
 /// the message says; every other error is [`btrfs_error`]'s.
 fn read_error(what: &[u8], e: Error) -> CliError {
     match e {
         Error::NotFound => CliError::not_found(format!("{}: {e}", show(what))),
-        e => btrfs_error(what, e),
-    }
-}
-
-/// A namespace verb's library error: a name that is not there, or a part of
-/// the path that is not a directory, is the volume's state refusing it, the
-/// CLI contract's exit 4 (EXIT_REFUSED); every other error is
-/// [`btrfs_error`]'s.
-pub(super) fn state_error(what: &[u8], e: Error) -> CliError {
-    match e {
-        Error::NotFound | Error::NotADirectory => {
-            CliError::refused_by_state(format!("{}: {e}", show(what)))
-        }
         e => btrfs_error(what, e),
     }
 }

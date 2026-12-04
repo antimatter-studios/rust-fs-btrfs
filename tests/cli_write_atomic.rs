@@ -119,3 +119,18 @@ fn atomic_on_a_missing_file_or_a_directory_is_refused_and_the_image_unchanged() 
     assert!(stderr(&out).contains("is a directory"), "{}", stderr(&out));
     assert_image_unchanged(&image, &before, "write --atomic on a directory");
 }
+
+#[test]
+fn a_path_ending_in_a_slash_is_refused_and_the_image_unchanged() {
+    let image = volume("write-atomic-slash");
+    ok(tool("fs.btrfs").arg(&image).args(["create", "/f"]));
+    let before = snapshot_image(&image).unwrap();
+    let out = fs_btrfs(&image, &["write", "--atomic", "/f/"], b"x");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("names a directory"),
+        "{}",
+        stderr(&out)
+    );
+    assert_image_unchanged(&image, &before, "write --atomic /f/");
+}
