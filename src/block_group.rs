@@ -298,6 +298,19 @@ impl Filesystem {
                 key_type::METADATA_ITEM => nodesize,
                 _ => return Ok(true),
             };
+            // What runs past its group is in use in the next one too, which
+            // the rest of this would give out.
+            let end = key.objectid.saturating_add(len);
+            if let Some(g) = groups.iter().find(|g| {
+                (key.objectid < g.start && g.start < end)
+                    || (g.contains(key.objectid) && g.end() < end)
+            }) {
+                return Err(Error::BadSuperblock(format!(
+                    "the allocated run at {} of {len} bytes runs past the end of its block \
+                     group, over an edge of the one at {}",
+                    key.objectid, g.start
+                )));
+            }
             // Groups do not overlap, so at most one claims this run.
             if let Some(i) = groups
                 .iter()

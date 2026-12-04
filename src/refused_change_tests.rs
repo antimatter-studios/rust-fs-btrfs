@@ -271,3 +271,34 @@ fn an_extent_whose_record_is_lost_is_not_given_out() {
     });
     assert!(why.contains("free-space tree"), "{why}");
 }
+
+/// An extent that runs past its block group is in use in the next one.
+#[test]
+fn an_extent_running_past_its_group_is_not_given_out() {
+    let (image, mut fs) = volume("refused-group-overrun");
+    let kept = file(&mut fs, "kept", 0x41, 65_536);
+    let at = bytenr(&fs, kept);
+    let record = key(at, key_type::EXTENT_ITEM, 65_536);
+    let body = {
+        let reader = fs.pool_reader();
+        let root = fs.tree_root(objectid::EXTENT_TREE).unwrap();
+        reader.tree().search(root, &record).unwrap().unwrap().data
+    };
+    let meta = metadata_group(&fs);
+    let long = meta.start + meta.length / 2 - at;
+    damage(
+        &mut fs,
+        vec![
+            (objectid::EXTENT_TREE, ItemEdit::Delete(record)),
+            (
+                objectid::EXTENT_TREE,
+                put(key(at, key_type::EXTENT_ITEM, long), body),
+            ),
+        ],
+    );
+    let root = fs.root_inode().unwrap().ino;
+    let why = refused(&image, &mut fs, "create", |fs| {
+        fs.create(root, b"new", 0o644, 0, 0)
+    });
+    assert!(why.contains("runs past"), "{why}");
+}
