@@ -1043,7 +1043,7 @@ tasks:
     # This exists so the CI gate can be reproduced locally. If the two
     # ever differ, this is the copy that is wrong.
     cmds:
-      - bash ../rust-fs-core/scripts/ci-gate.sh
+      - bash scripts/check-ready-ci-gate.sh
       # The family scripts are rust-fs-core's alone: fails on a committed copy,
       # or a call to a local copy.
       - bash ../rust-fs-core/scripts/family-check.sh
@@ -1116,4 +1116,4 @@ tasks:
     # floor the gate itself enforces -- so the suite could satisfy its floor
     # partly by checking its own CI config.
     cmds:
-      - bash ../rust-fs-core/scripts/ci-gate.sh
+      - bash scripts/check-ready-ci-gate.sh

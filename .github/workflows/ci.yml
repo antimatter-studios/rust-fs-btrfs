@@ -86,6 +86,7 @@ on:
   # bottom no run at all -- which a merge queue then reads as nothing
   # failing.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # Main merges through a merge queue: each group of queued pull requests is
   # tested on a temporary branch, main plus the group in order, and the
   # queue reads `ci-ok` only from a workflow that triggers here. That run,
@@ -122,6 +123,7 @@ env:
 
 jobs:
   changes-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -136,6 +138,7 @@ jobs:
   # everything too. The existing `code` output is the full-pipeline decision;
   # ci-ok accepts only the named full jobs' intentional skips on quick runs.
   changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: changes (does this need the full pipeline?)
     needs: changes-gate
     runs-on: ${{ needs.changes-gate.outputs.runner }}
@@ -979,7 +982,7 @@ jobs:
 
   ci-ok-gate:
     needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver]
-    if: always()
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -990,7 +993,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    if: always()
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
     needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
