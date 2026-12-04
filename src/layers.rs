@@ -693,6 +693,9 @@ pub struct BtrfsDetail {
 type LeafItems = Vec<(Arc<SalvagedBlock>, Item)>;
 
 /// The salvage adapter: Btrfs format context, never a device.
+///
+/// A reported damage location of length zero means its physical location on
+/// the source device is unknown.
 #[derive(Clone, Debug)]
 pub struct BtrfsAdapter {
     context: Option<Box<Context>>,
@@ -923,17 +926,21 @@ impl BtrfsAdapter {
         found
     }
 
-    /// The source bytes copy `mirror` of the tree block at `logical`
-    /// occupies, or the primary superblock's when it maps nowhere.
+    /// Locate the tree block on the source device, trying `mirror` first.
     fn block_extent(&self, logical: u64, mirror: usize) -> Extent {
         let Some(context) = self.context.as_deref() else {
             return Extent::new(0, 0);
         };
         let nodesize = u64::from(context.layout.geometry.nodesize);
-        match context.layout.physical_runs(logical, nodesize, mirror) {
-            Ok(runs) if !runs.is_empty() => Extent::new(runs[0].0, nodesize),
-            _ => Extent::new(0x1_0000, SUPER_INFO_SIZE as u64),
-        }
+        let copies = 0..context.layout.copies(logical);
+        std::iter::once(mirror)
+            .chain(copies.filter(|&copy| copy != mirror))
+            .filter_map(|copy| context.layout.physical_runs(logical, nodesize, copy).ok())
+            .find_map(|runs| {
+                runs.first()
+                    .map(|&(offset, _)| Extent::new(offset, nodesize))
+            })
+            .unwrap_or_default()
     }
 
     fn block_damage(&self, structure: &str, block: &DamagedBlock) -> Damage {
@@ -1761,5 +1768,154 @@ mod tests {
         let levels: [u8; MAX_LEVEL as usize] =
             std::array::from_fn(|depth| (MAX_LEVEL - 1 - depth as u8).max(1));
         assert_extent_walk_stops_at_cut(&levels, ROOT + u64::from(MAX_LEVEL) * u64::from(NODESIZE));
+    }
+}
+
+#[cfg(test)]
+mod block_location_tests {
+    use super::*;
+    use crate::btree::test_blocks::{geom, NODESIZE, ROOT};
+    use crate::chunk::{block_group, objectid, Chunk, ChunkMap, Stripe};
+    use crate::superblock::tests::sb_bytes;
+    use fs_btrfs_test_support::scratch_image;
+    use fs_core::FileDevice;
+
+    /// An adapter over one tree at [`ROOT`], its metadata at each of `copies`.
+    fn adapter(level: u8, length: u64, copies: &[u64]) -> BtrfsAdapter {
+        let mut chunks = ChunkMap::new();
+        chunks
+            .insert(Chunk {
+                logical: ROOT,
+                length,
+                owner: objectid::EXTENT_TREE,
+                stripe_len: 65536,
+                chunk_type: block_group::METADATA
+                    | if copies.len() > 1 {
+                        block_group::DUP
+                    } else {
+                        0
+                    },
+                io_align: NODESIZE,
+                io_width: NODESIZE,
+                sector_size: NODESIZE,
+                num_stripes: copies.len() as u16,
+                sub_stripes: 0,
+                stripes: copies
+                    .iter()
+                    .map(|&offset| Stripe {
+                        devid: 1,
+                        offset,
+                        dev_uuid: [0; 16],
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        BtrfsAdapter {
+            context: Some(Box::new(Context {
+                sb: Superblock::parse(&sb_bytes()).unwrap(),
+                copies: Vec::new(),
+                layout: Layout {
+                    geometry: geom(),
+                    sectorsize: NODESIZE,
+                    devid: 1,
+                    chunks,
+                },
+                chunk_scan_rejected: Vec::new(),
+                system_array_tail: None,
+                root_tree: None,
+                failed_root_trees: Vec::new(),
+                trees: vec![TreeRoot {
+                    objectid: FS_TREE,
+                    root: RootPointer {
+                        bytenr: ROOT,
+                        generation: Some(9),
+                        level: Some(level),
+                    },
+                }],
+                live_leaves: HashSet::new(),
+                damaged: Vec::new(),
+            })),
+            orphan_copies: Vec::new(),
+        }
+    }
+
+    fn candidate() -> Candidate<BtrfsDetail> {
+        Candidate {
+            location: Extent::new(0, 0),
+            kind: CandidateKind::File,
+            state: CandidateState::Live,
+            integrity: Integrity::Verified,
+            name: None,
+            size: Some(u64::from(NODESIZE)),
+            detail: BtrfsDetail {
+                tree: FS_TREE,
+                ino: FIRST_FREE,
+                leaf: 0,
+                leaf_physical: 0,
+                leaf_generation: 9,
+                mode: S_IFREG,
+                nlink: 1,
+                generation: 9,
+                transid: 9,
+            },
+        }
+    }
+
+    #[test]
+    fn an_unmapped_tree_block_has_no_physical_location() {
+        let nodesize = u64::from(NODESIZE);
+        let adapter = adapter(0, nodesize, &[ROOT]);
+        let logical = ROOT + nodesize;
+        let image = scratch_image("salvage-unmapped-block", logical).unwrap();
+        let device = FileDevice::open(image.path()).unwrap();
+        let block = native::read_block(
+            &device,
+            &adapter.context().unwrap().layout,
+            logical,
+            native::Expect::default(),
+        );
+        let damage = adapter.block_damage(
+            "root",
+            &DamagedBlock {
+                logical,
+                expected_generation: None,
+                faults: block.faults,
+                attempts: block.attempts,
+                decoded: false,
+            },
+        );
+        assert_eq!(damage.kind, DamageKind::Missing);
+        assert_eq!(damage.location, Extent::new(0, 0));
+    }
+
+    #[test]
+    fn damage_and_incomplete_search_use_the_local_raid1_copy() {
+        let nodesize = u64::from(NODESIZE);
+        let local = ROOT + nodesize;
+        let mut adapter = adapter(0, nodesize, &[ROOT, local]);
+        let context = adapter.context.as_mut().unwrap();
+        let mut raid1 = context.layout.chunks.chunks()[0].clone();
+        raid1.chunk_type = block_group::METADATA | block_group::RAID1;
+        raid1.stripes[0].devid = 2;
+        context.layout.chunks = ChunkMap::new();
+        context.layout.chunks.insert(raid1).unwrap();
+        let root = context.trees[0].root;
+
+        // Truncate the image at the local copy, which still has a mapping.
+        let image = scratch_image("salvage-raid1-damage", local).unwrap();
+        let device = FileDevice::open(image.path()).unwrap();
+
+        let report = walk_tree(&device, &context.layout, root, &mut |_| {
+            std::ops::ControlFlow::Continue(())
+        });
+        let damage = adapter.block_damage("root", &report.damaged[0]);
+        let (_, hidden) = adapter
+            .items_of(&device, &candidate(), EXTENT_DATA_KEY)
+            .unwrap();
+        let expected = Extent::new(local, nodesize);
+        assert_eq!((damage.location, hidden), (expected, Some(expected)));
+
+        adapter.context.as_mut().unwrap().layout.devid = 3;
+        assert_eq!(adapter.block_extent(ROOT, 0), Extent::new(0, 0));
     }
 }
