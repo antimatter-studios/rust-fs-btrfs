@@ -70,8 +70,11 @@
 //! the mount does not write (a seed's), one with no free-space tree, and
 //! a group holding an extent with a sector that a checksummed file's
 //! regular item names and that has no checksum, each before anything is
-//! written. Preallocated extents and those of `NODATASUM` files move with
-//! the checksums they have and no others (#496). A batch
+//! written. Data without checksums is compared across its copies before the
+//! first group moves, and again while it is copied: copies that differ, or
+//! cannot all be read, are refused, and none is chosen (#894). Only bytes a
+//! file reads are compared. Preallocated extents and those of `NODATASUM`
+//! files move with the checksums they have and no others (#496). A batch
 //! that fails after an earlier one committed leaves both groups, every
 //! extent in exactly one of them.
 //! Metadata relocation also refuses mixed data and metadata groups,
@@ -280,6 +283,17 @@ struct DataExtent {
     items: Vec<(u64, OwnedItem)>,
 }
 
+/// Bytes of a data extent that a file reads and no checksum covers.
+#[derive(Debug, Clone, Copy)]
+struct UnsummedRange {
+    /// Where they start and end, counted from the extent's start.
+    from: u64,
+    to: u64,
+    /// A file that reads them.
+    tree: u64,
+    inode: u64,
+}
+
 struct FileItemsNaming {
     items: Vec<(u64, OwnedItem)>,
     body: Vec<u8>,
@@ -358,11 +372,12 @@ impl Filesystem {
             }
         }
         for (group, convert) in &selected {
-            self.refuse_unrelocatable(group, *convert)?;
+            let extents = self.refuse_unrelocatable(group, *convert)?;
+            self.refuse_differing_copies(&extents)?;
         }
         let mut out = Vec::with_capacity(selected.len());
         for (group, convert) in selected {
-            let to = self.relocate_block_group(group.start, convert)?;
+            let to = self.relocate(group.start, convert, false)?;
             out.push(Relocated {
                 from: group.start,
                 to,
@@ -399,8 +414,22 @@ impl Filesystem {
         profile: Option<ChunkProfile>,
     ) -> Result<u64> {
         self.require_writable()?;
+        self.relocate(start, profile, true)
+    }
+
+    /// [`Filesystem::relocate_block_group`], comparing the copies of data
+    /// without checksums first unless the caller already has.
+    fn relocate(
+        &mut self,
+        start: u64,
+        profile: Option<ChunkProfile>,
+        compare: bool,
+    ) -> Result<u64> {
         let group = self.block_group_at(start)?;
         let extents = self.refuse_unrelocatable(&group, profile)?;
+        if compare {
+            self.refuse_differing_copies(&extents)?;
+        }
         // The new chunk takes the converted profile, if any; the extents
         // move through every mirror of it, so a DUP chunk gets both copies.
         let flags = match profile {
@@ -460,8 +489,13 @@ impl Filesystem {
                 "device {devid} is not a member of this pool that this mount writes"
             )));
         }
+        self.leaving_device(devid, |fs| fs.relocate_block_group(start, None))
+    }
+
+    /// Run `f` with no new chunk stripe placed on device `devid`.
+    fn leaving_device<R>(&mut self, devid: u64, f: impl FnOnce(&mut Self) -> R) -> R {
         let was = self.leaving.replace(devid);
-        let done = self.relocate_block_group(start, None);
+        let done = f(self);
         self.leaving = was;
         done
     }
@@ -505,6 +539,7 @@ impl Filesystem {
         let mut spaces = self.device_spaces(&others, &extents)?;
         for group in &groups {
             self.refuse_unrelocatable(group, None)
+                .and_then(|extents| self.refuse_differing_copies(&extents))
                 .map_err(|e| match e {
                     Error::UnsupportedFeature(why) => Error::UnsupportedFeature(format!(
                         "device {devid} cannot be emptied, because balance cannot move the \
@@ -528,7 +563,7 @@ impl Filesystem {
             }
         }
         for group in groups {
-            self.relocate_block_group_off(group.start, devid)?;
+            self.leaving_device(devid, |fs| fs.relocate(group.start, None, false))?;
         }
         Ok(())
     }
@@ -656,7 +691,8 @@ impl Filesystem {
     /// at `to` in one committed transaction (#493, #494).
     ///
     /// Each extent's bytes are read as the file read path reads them,
-    /// verified against their digests from whichever copy verifies, and
+    /// verified against their digests from whichever copy verifies, or
+    /// found the same in every copy when they have none (#894), and
     /// written to the new address before anything is committed: the new
     /// chunk is free space until then, so a crash before the superblock
     /// write leaves the files reading their old extents. The commit then
@@ -673,11 +709,33 @@ impl Filesystem {
         let news = self.find_extents_in(std::slice::from_ref(&target), &lens)?;
 
         for (e, &new) in extents.iter().zip(&news) {
+            let unsummed = self.unsummed_ranges(e)?;
             let mut done = 0u64;
             while done < e.len {
                 let n = (e.len - done).min(COPY_PIECE);
                 let mut buf = vec![0u8; n as usize];
-                self.read_data_verified(e.at + done, &mut buf, true)?;
+                if let Err(why) = self.read_data_verified(e.at + done, &mut buf, true) {
+                    // Name the file when its first copy cannot be read. No
+                    // other copy stands in for it: nothing vouches for one.
+                    for range in &unsummed {
+                        let from = range.from.max(done);
+                        let to = range.to.min(done + n);
+                        if from < to {
+                            self.read_one_copy(e, range, from..to, 0)?;
+                        }
+                    }
+                    return Err(why);
+                }
+                // The copies were equal before the first group moved; one
+                // that changed since is not copied (#894).
+                for range in &unsummed {
+                    let from = range.from.max(done);
+                    let to = range.to.min(done + n);
+                    if from < to {
+                        let expected = &buf[(from - done) as usize..(to - done) as usize];
+                        self.refuse_other_copies(e, range, from, expected)?;
+                    }
+                }
                 self.write_logical_all_mirrors(new + done, &buf)?;
                 done += n;
             }
@@ -907,8 +965,194 @@ impl Filesystem {
         Ok(())
     }
 
+    /// Refuse extents with used data that has no checksum, and whose copies
+    /// differ or cannot all be read (#894).
+    ///
+    /// Nothing says which of such copies is current, so none is chosen: the
+    /// group stays, with every copy as it is. Only bytes a file reads are
+    /// compared ([`Filesystem::unsummed_ranges`]), a piece at a time.
+    fn refuse_differing_copies(&self, extents: &[DataExtent]) -> Result<()> {
+        for e in extents {
+            for range in self.unsummed_ranges(e)? {
+                let mut at = range.from;
+                while at < range.to {
+                    // Every piece after the first starts at a sector.
+                    let end = (at / COPY_PIECE * COPY_PIECE + COPY_PIECE).min(range.to);
+                    let first = self.read_one_copy(e, &range, at..end, 0)?;
+                    self.refuse_other_copies(e, &range, at, &first)?;
+                    at = end;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse `e` when a copy after the first does not hold `expected` at
+    /// `at`, an offset into the extent in `range`.
+    fn refuse_other_copies(
+        &self,
+        e: &DataExtent,
+        range: &UnsummedRange,
+        at: u64,
+        expected: &[u8],
+    ) -> Result<()> {
+        let end = at + expected.len() as u64;
+        for mirror in 1..self.map.mirrors_at(e.at + at)? {
+            let other = self.read_one_copy(e, range, at..end, mirror)?;
+            if let Some(i) = expected.iter().zip(&other).position(|(a, b)| a != b) {
+                let differs = e.at + at + i as u64;
+                return Err(Error::UnsupportedFeature(format!(
+                    "{} has data without checksums in the sector at {}, and its copies \
+                     differ there, so which one is current is not known",
+                    self.file_named(range),
+                    self.sector_of(differs)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy `mirror` of the bytes `wanted`, offsets into `e` in `range`,
+    /// from the devices that hold that copy and no other.
+    ///
+    /// Whole sectors are read, which is what a raw device reads: the ones
+    /// `wanted` is in, and so never past the end of the extent.
+    fn read_one_copy(
+        &self,
+        e: &DataExtent,
+        range: &UnsummedRange,
+        wanted: std::ops::Range<u64>,
+        mirror: usize,
+    ) -> Result<Vec<u8>> {
+        let sector = u64::from(self.sb.sectorsize).max(1);
+        let start = self.sector_of(e.at + wanted.start);
+        let skip = (e.at + wanted.start - start) as usize;
+        let end = (e.at + wanted.end).next_multiple_of(sector);
+        let mut buf = vec![0u8; (end - start) as usize];
+        let mut done = 0usize;
+        while done < buf.len() {
+            let logical = start + done as u64;
+            let m = self.map.map_mirror(logical, mirror)?;
+            let n = (m.len as usize).min(buf.len() - done);
+            if n == 0 {
+                return Err(Error::UnmappedLogical(logical));
+            }
+            let span = &mut buf[done..done + n];
+            if let Err(why) = self.read_element(m.devid, m.physical, span) {
+                // A failed read does not say where, so each sector is tried.
+                let mut bad = 0u64;
+                while bad < n as u64 {
+                    let step = (sector - (logical + bad) % sector).min(n as u64 - bad);
+                    let span = &mut buf[done + bad as usize..done + (bad + step) as usize];
+                    if self.read_element(m.devid, m.physical + bad, span).is_err() {
+                        break;
+                    }
+                    bad += step;
+                }
+                let bad = if bad < n as u64 { bad } else { 0 };
+                return Err(Error::UnsupportedFeature(format!(
+                    "{} has data without checksums in the sector at {}, and the copy of it \
+                     on device {} cannot be read: {why}",
+                    self.file_named(range),
+                    self.sector_of(logical + bad),
+                    m.devid
+                )));
+            }
+            done += n;
+        }
+        buf.drain(..skip);
+        buf.truncate((wanted.end - wanted.start) as usize);
+        Ok(buf)
+    }
+
+    /// The address of the sector `logical` is in.
+    fn sector_of(&self, logical: u64) -> u64 {
+        let sector = u64::from(self.sb.sectorsize).max(1);
+        logical / sector * sector
+    }
+
+    /// The bytes of `e` that a file reads and no checksum covers, in order
+    /// and without overlap, each with one file that reads them.
+    ///
+    /// A preallocated item's bytes were never written, and an uncompressed
+    /// item's past the end of its file are read by nothing; neither counts.
+    /// A compressed item reads its whole extent.
+    fn unsummed_ranges(&self, e: &DataExtent) -> Result<Vec<UnsummedRange>> {
+        let sector = u64::from(self.sb.sectorsize).max(1);
+        let digests = self.data_digests(e.at, e.len)?;
+        if digests.len() as u64 == e.len / sector {
+            return Ok(Vec::new());
+        }
+        let mut used = Vec::new();
+        for (tree, item) in &e.items {
+            if item.data[fe::TYPE] == EXTENT_PREALLOC {
+                continue;
+            }
+            let (from, to) = if item.data[fe::COMPRESSION] != 0 {
+                (0, e.len)
+            } else {
+                let size = self.inode_of(*tree, item.key.objectid)?.size;
+                let from = le64(&item.data, fe::OFFSET);
+                let len = le64(&item.data, fe::NUM_BYTES);
+                let read = len.min(size.saturating_sub(item.key.offset));
+                (from, from.saturating_add(read).min(e.len))
+            };
+            used.push(UnsummedRange {
+                from,
+                to,
+                tree: *tree,
+                inode: item.key.objectid,
+            });
+        }
+        used.sort_unstable_by_key(|r| (r.from, r.to));
+        let mut out: Vec<UnsummedRange> = Vec::new();
+        let mut at = 0u64;
+        for r in used {
+            at = at.max(r.from);
+            while at < r.to {
+                let end = (at / sector * sector + sector).min(r.to);
+                if !digests.contains_key(&self.sector_of(e.at + at)) {
+                    match out.last_mut() {
+                        Some(last)
+                            if last.to == at && (last.tree, last.inode) == (r.tree, r.inode) =>
+                        {
+                            last.to = end;
+                        }
+                        _ => out.push(UnsummedRange {
+                            from: at,
+                            to: end,
+                            ..r
+                        }),
+                    }
+                }
+                at = end;
+            }
+        }
+        Ok(out)
+    }
+
+    /// How a message names the file that reads `range`: its name, when it
+    /// has one, and its inode and tree.
+    fn file_named(&self, range: &UnsummedRange) -> String {
+        let name = self
+            .tree_root(range.tree)
+            .and_then(|root| self.reroot(root))
+            .and_then(|fs| fs.file_path(range.inode))
+            .unwrap_or_default();
+        let inode = format!("inode {} of tree {}", range.inode, range.tree);
+        if name.is_empty() {
+            return inode;
+        }
+        format!("\"{}\" ({inode})", String::from_utf8_lossy(&name))
+    }
+
     /// The flags of inode `ino` in `tree`.
     fn inode_flags(&self, tree: u64, ino: u64) -> Result<u64> {
+        Ok(self.inode_of(tree, ino)?.flags)
+    }
+
+    /// Inode `ino` of `tree`.
+    fn inode_of(&self, tree: u64, ino: u64) -> Result<Inode> {
         let root = self.tree_root(tree)?;
         let reader = self.pool_reader();
         let from = DiskKey {
@@ -930,7 +1174,7 @@ impl Filesystem {
                 "inode {ino} of tree {tree} names a data extent and has no inode item"
             ))
         })?;
-        Ok(Inode::parse(&data, ino)?.flags)
+        Inode::parse(&data, ino)
     }
 
     /// Allocate a single, DUP, RAID1, RAID1C3 or RAID1C4 chunk of `length`
@@ -2638,3 +2882,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "balance_copies_tests.rs"]
+mod copies_tests;
