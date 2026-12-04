@@ -173,6 +173,9 @@ struct Copying {
     /// the copy runs on over, to the write's last sector (#767).
     through: Option<u64>,
     sectors: bool,
+    /// The size the file is left with, when past the write's end: a truncate
+    /// growing the file in the write's own commit.
+    size: u64,
 }
 
 /// What a copy does to the preallocated items it runs over (#767).
@@ -278,11 +281,16 @@ impl Filesystem {
     /// (#422). A write that starts two sectors or more in moves the data
     /// into a first-sector extent of its own and leaves a hole before the
     /// write's extent (#592). The write must reach past the inline data.
+    ///
+    /// The file ends at `size` when that is past the write, in the same
+    /// commit: [`Filesystem::truncate`] growing a file writes the rest of
+    /// its first sector and leaves the rest a hole.
     pub(crate) fn write_moving_inline(
         &mut self,
         ino: u64,
         offset: u64,
         data: &[u8],
+        size: u64,
     ) -> Result<usize> {
         let inode = self.read_inode(ino)?;
         if inode.flags & INODE_NODATACOW != 0 {
@@ -291,7 +299,45 @@ impl Filesystem {
                  an extent is only implemented for a copy-on-write file"
             )));
         }
-        self.write_cow(&inode, offset, data, true)
+        let growing = Copying {
+            size,
+            ..Copying::default()
+        };
+        self.write_cow_copying(&inode, offset, data, true, growing)
+    }
+
+    /// Write `zeros` from the end of `inode` to the end of its last sector,
+    /// and leave the file `size` bytes long, as one commit.
+    pub(crate) fn grow_past_last_sector(
+        &mut self,
+        inode: &Inode,
+        zeros: &[u8],
+        size: u64,
+    ) -> Result<()> {
+        if inode.flags & INODE_NODATACOW != 0 {
+            return Err(Error::UnsupportedFeature(format!(
+                "inode {} is nodatacow, and growing it past the sector it ends inside \
+                 allocates",
+                inode.ino
+            )));
+        }
+        let sector = u64::from(self.sb.sectorsize);
+        let from = inode.size - inode.size % sector;
+        if self.prealloc_holds(inode.ino, from, from + sector)? {
+            let summed = inode.flags & INODE_NODATASUM == 0;
+            if self
+                .write_prealloc(inode, inode.size, zeros, summed, size)?
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
+        let growing = Copying {
+            size,
+            ..Copying::default()
+        };
+        self.write_cow_copying(inode, inode.size, zeros, false, growing)
+            .map(|_| ())
     }
 
     fn write_cow(
@@ -359,7 +405,7 @@ impl Filesystem {
                     Ok(before + after)
                 });
             }
-            if let Some(written) = self.write_prealloc(inode, offset, data, summed)? {
+            if let Some(written) = self.write_prealloc(inode, offset, data, summed, 0)? {
                 return Ok(written);
             }
         }
@@ -419,7 +465,7 @@ impl Filesystem {
             }
             self.prealloc_write_refusal(ino, from, stop)?;
             if !tail {
-                return self.write_prealloc(inode, offset, data, summed);
+                return self.write_prealloc(inode, offset, data, summed, 0);
             }
             // The zeroing and the write publish as one transaction (#641).
             return self.in_one_transaction(|fs| {
@@ -430,7 +476,7 @@ impl Filesystem {
                 };
                 fs.write_cow_copying(inode, inode.size, &zeros, false, keep_size)?;
                 let inode = fs.read_inode(ino)?;
-                fs.write_prealloc(&inode, offset, data, summed)
+                fs.write_prealloc(&inode, offset, data, summed, 0)
             });
         }
         if let Some(at) = self.prealloc_end_within(ino, offset, end)? {
@@ -544,6 +590,14 @@ impl Filesystem {
                 let to = offset - offset % sector;
                 gaps = self.cow_gaps(ino, from, to)?;
             }
+        }
+        if copying.size > end && !self.sb.has_no_holes() {
+            let sectors = |n: u64| {
+                n.checked_next_multiple_of(sector).ok_or_else(|| {
+                    Error::UnsupportedFeature(format!("inode {ino}: size overflows"))
+                })
+            };
+            gaps.extend(self.cow_gaps(ino, sectors(end)?, sectors(copying.size)?)?);
         }
 
         let preallocated_tail = match tail {
@@ -798,7 +852,7 @@ impl Filesystem {
             let size = if copying.keep_size {
                 inode.size
             } else {
-                end.max(inode.size)
+                end.max(inode.size).max(copying.size)
             };
             raw[io::SIZE..io::SIZE + 8].copy_from_slice(&size.to_le_bytes());
             crate::namespace::touch(
@@ -1162,6 +1216,7 @@ impl Filesystem {
         offset: u64,
         data: &[u8],
         summed: bool,
+        size: u64,
     ) -> Result<Option<usize>> {
         use crate::fs::file_extent as fe;
         use crate::inode::offsets as io;
@@ -1295,7 +1350,8 @@ impl Filesystem {
         // Preallocated sectors already count in `nbytes`; a write past the
         // end moves only the size (#603).
         if grows {
-            raw[io::SIZE..io::SIZE + 8].copy_from_slice(&written_end.to_le_bytes());
+            let size = written_end.max(size);
+            raw[io::SIZE..io::SIZE + 8].copy_from_slice(&size.to_le_bytes());
         }
         edits.push(ItemEdit::Put(OwnedItem {
             key: DiskKey {

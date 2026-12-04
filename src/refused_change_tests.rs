@@ -456,3 +456,62 @@ fn an_extent_recorded_over_another_is_never_written_in_place() {
         assert_eq!(fs.read_file(kept).unwrap(), vec![0x41; 65_536], "{over}");
     }
 }
+
+/// Growing a file is one commit, so it is never left partly grown.
+#[test]
+fn a_file_grown_past_its_last_sector_is_one_commit() {
+    for (what, len, size) in [
+        ("a partial sector", 5000usize, 100_000u64),
+        ("within the sector", 5000, 6000),
+        ("to the sector's end", 5000, 8192),
+    ] {
+        let (_image, mut fs) = volume("refused-grow");
+        let ino = file(&mut fs, "file", 0x41, len);
+        let generation = fs.superblock().generation;
+        fs.truncate(ino, size).unwrap();
+        assert_eq!(fs.superblock().generation, generation + 1, "{what}");
+        let mut want = vec![0x41; len];
+        want.resize(size as usize, 0);
+        assert_eq!(fs.read_file(ino).unwrap(), want, "{what}");
+        assert_eq!(
+            le64(&fs.raw_inode(ino).unwrap(), io::NBYTES),
+            8192,
+            "{what}"
+        );
+    }
+    // The last sector preallocated, and inline data.
+    let (_image, mut fs) = volume("refused-grow-shapes");
+    let ino = file(&mut fs, "pre", 0, 0);
+    fs.fallocate(ino, 0, 65_536, true).unwrap();
+    fs.truncate(ino, 5000).unwrap();
+    let generation = fs.superblock().generation;
+    fs.truncate(ino, 100_000).unwrap();
+    assert_eq!(fs.superblock().generation, generation + 1, "preallocated");
+    assert_eq!(fs.read_file(ino).unwrap(), vec![0; 100_000]);
+
+    let inline = file(&mut fs, "inline", 0, 0);
+    let mut item = vec![0; fe::INLINE_DATA];
+    item[fe::RAM_BYTES..fe::RAM_BYTES + 8].copy_from_slice(&11u64.to_le_bytes());
+    item.extend_from_slice(b"inline data");
+    let mut raw = fs.raw_inode(inline).unwrap();
+    for at in [io::SIZE, io::NBYTES] {
+        raw[at..at + 8].copy_from_slice(&11u64.to_le_bytes());
+    }
+    damage(
+        &mut fs,
+        vec![
+            (objectid::FS_TREE, put(key(inline, INODE_ITEM_KEY, 0), raw)),
+            (
+                objectid::FS_TREE,
+                put(key(inline, EXTENT_DATA_KEY, 0), item),
+            ),
+        ],
+    );
+    let generation = fs.superblock().generation;
+    fs.truncate(inline, 100_000).unwrap();
+    assert_eq!(fs.superblock().generation, generation + 1, "inline");
+    let mut want = b"inline data".to_vec();
+    want.resize(100_000, 0);
+    assert_eq!(fs.read_file(inline).unwrap(), want);
+    assert_eq!(le64(&fs.raw_inode(inline).unwrap(), io::NBYTES), 4096);
+}
