@@ -1,0 +1,241 @@
+name: guest suite
+
+# THE WHOLE SUITE, BUILT AND RUN INSIDE THE LINUX GUEST, ONCE A WEEK.
+#
+# `chore test:vm` runs every test a second time, inside the
+# fs-linux-test-harness guest, the way a developer on a Mac runs them: the
+# host has no usable toolchain for these tests, so the guest builds and
+# runs all of them. It runs on a Linux KVM runner, so it tests that path,
+# not macOS itself.
+#
+# It used to be a job in ci.yml and ran on every pull request and in the
+# merge queue. Every test it runs already runs there, in ci.yml's other
+# jobs; what this adds is only that the in-guest path still works, and
+# that path changes when the harness or the toolchain does, not with each
+# pull request. Measured over a day it cost 31 minutes and 20 GB written per run, so it
+# runs weekly and on demand instead (Actions > guest suite > Run workflow),
+# against main.
+#
+# It builds its own fixtures with the same steps as ci.yml's fixtures job,
+# because a scheduled run has no pull request run to take them from.
+#
+# A failed scheduled run opens a ci-failure issue, or comments on the open
+# one (the last job), because a scheduled failure notifies no one.
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CHORE_VERSION: "0.11.0"
+  # The Ryzen job has 4096 MiB. The harness reserves 2048 MiB for the
+  # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
+  FLTH_SHARED_MEMORY: 1664M
+  FLTH_SHARED_CPUS: "4"
+
+jobs:
+  fixtures-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  fixtures:
+    name: fixtures (harness VM, x86_64 KVM)
+    needs: fixtures-gate
+    runs-on: ${{ needs.fixtures-gate.outputs.runner }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-build-packages.sh
+      - name: Install chore
+        run: scripts/ci-install-chore.sh
+      - name: chore siblings
+        run: chore siblings
+      - name: Upstream virtiofsd 1.14.0
+        # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
+        # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
+        # The tag must match LINUX_HARNESS_REF in chores.yml.
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Cache the Vagrant box
+        uses: actions/cache@v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: chore fixtures
+        run: chore fixtures
+      # TARRED, AND `--sparse` IS NOT OPTIONAL. These images total about
+      # ten gigabytes of address space and a few hundred megabytes of
+      # actual data: two 2 GiB populated filesystems, ten 400 MiB
+      # geometries, four 600 MiB compressing mounts. upload-artifact
+      # uploads files, not extents, so it would read and store every hole
+      # as zeroes. `tar --sparse` skips the holes on the way in, and the
+      # consumers below restore them on the way out.
+      - name: Pack the fixtures, holes and all
+        run: |
+          tar --sparse -czf fixtures.tar.gz -C test-disks .
+          (
+            cd test-disks
+            find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
+          ) > fixtures.sha256
+          test -s fixtures.sha256
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixtures
+          path: |
+            fixtures.tar.gz
+            fixtures.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  suite-in-vm-gate:
+    needs: fixtures
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  suite-in-vm:
+    name: suite in the guest (the macOS path)
+    needs: [fixtures, suite-in-vm-gate]
+    runs-on: ${{ needs.suite-in-vm-gate.outputs.runner }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-build-packages.sh
+      - name: Install chore
+        run: scripts/ci-install-chore.sh
+      - name: chore siblings
+        run: chore siblings
+      - name: Upstream virtiofsd 1.14.0
+        # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
+        # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
+        # The tag must match LINUX_HARNESS_REF in chores.yml.
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Cache the Vagrant box
+        uses: actions/cache@v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixtures
+      - name: Unpack and verify the fixtures
+        run: |
+          tar --sparse -xzf fixtures.tar.gz -C test-disks
+          cd test-disks
+          test -s ../fixtures.sha256
+          sha256sum --check --strict --quiet ../fixtures.sha256
+      # No Rust on the runner: the toolchain that matters is the one the
+      # guest installs from rust-toolchain.toml. That is the point of the
+      # job — on a Mac there is no usable host toolchain for these tests
+      # either.
+      - name: chore test:vm
+        run: chore test:vm
+      - name: The in-guest suite executed its tests
+        run: bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored vm 503
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. It reads the tier logs and runs
+      # nothing, and it runs after a failing tier too, when the names of what
+      # failed matter most. A missing or incomplete log fails the step.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        run: |
+          set -u
+          status=0
+          for tier in vm; do
+            python3 scripts/test-outcomes.py list "tmp/logs/$tier.log" "tmp/logs/$tier-outcomes.tsv" || status=1
+          done
+          exit "$status"
+      # THE TIER LOGS OUTLIVE THE RUNNER. Every tier writes its whole run to
+      # tmp/logs/<tier>.log and prints one line naming it; without this the
+      # file goes away with the runner. `if: always()` because the failing
+      # run is the one whose log is wanted most, and a passing run's log is
+      # the evidence -- the `[oracle vm]` / `[kernel vm]` lines -- that the
+      # tools ran in the guest. tests/scripts/ci-tier-logs-uploaded.sh
+      # refuses a job that runs a tier without this step.
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
+      - name: Keep the tier logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ github.job }}
+          path: tmp/logs/
+          if-no-files-found: error
+          retention-days: 7
+
+  # A FAILED WEEK IS FILED, NOT LOST. A scheduled run's failure notifies no
+  # one, so it opens a ci-failure issue, or comments on the open one, naming
+  # the run: the same step rust-fs-bcachefs uses for its nightly fuzz run.
+  # The label is made first in case this repository has none yet.
+  file-failure:
+    needs: [fixtures-gate, fixtures, suite-in-vm-gate, suite-in-vm]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: File a failed scheduled run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="The weekly guest suite failed"
+          gh label create ci-failure --repo "$GITHUB_REPOSITORY" --color B60205 \
+              --description "A scheduled CI run failed" 2>/dev/null || true
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label ci-failure \
+              --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label ci-failure --title "$title" \
+                --body "The scheduled guest suite (\`chore test:vm\`, the whole suite built and run inside the Linux guest) failed: $RUN_URL. Its tier log is in the run's tier-logs-suite-in-vm artifact."
+          fi
