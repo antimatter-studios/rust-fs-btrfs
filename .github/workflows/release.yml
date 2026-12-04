@@ -15,13 +15,9 @@ env:
   # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
   FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
-  # Pinned tag of the sibling rust-fs-core repo, the family scripts' copy.
-  # The crate itself resolves rust-fs-core from crates.io by the exact
-  # version in Cargo.toml. `chore siblings` is the copy that matters
-  # (chores.yml pins FS_CORE_REF there, and CI reads it through the task);
-  # this one is for the publish job below, which clones by hand because it
-  # needs nothing else chore provides. Bump the two in lockstep with the
-  # rust-fs-core version constraint in Cargo.toml.
+  # The publish job checks out this tag for packaging. Keep it in sync
+  # with the exact crates.io version in Cargo.toml. The test gate gets
+  # the shared test scripts from FS_CORE_SCRIPTS_REF through chore siblings.
   FS_CORE_REF: v0.5.1
 
 jobs:

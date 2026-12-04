@@ -15,7 +15,7 @@
 # script no tier ran any more, and which the harness deleted in v0.2.0.
 # Everything below goes through ../rust-fs-core/scripts/tier.sh, so what is proved is the
 # path the tiers actually take: resolution from core,
-# verification by --version, and the four exit shapes.
+# verification by --version, and the budget and command exit statuses.
 #
 # NOTHING SKIPS. A missing core is not a reason to stop early — it is the
 # failure, and it names 'chore siblings' as what provides one.
@@ -81,29 +81,48 @@ if [ -f "$sibling" ]; then
 else
     # Not a skip: the tiers cannot run at all without this, so neither can
     # its test.
-    fail "../rust-fs-core/scripts/output-budget.sh is present -- run 'chore siblings' (pin: v0.2.13 or later)"
+    fail "../rust-fs-core/scripts/output-budget.sh is present -- run 'chore siblings'"
 fi
 
-# --- 3. The four exit shapes, THROUGH tier.sh. --------------------------
+# --- 3. Budget boundaries and command statuses, THROUGH tier.sh. -------
 mkdir -p "$REPO/tmp"
 work="$(mktemp -d "$REPO/tmp/output-budget-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-run_tier() { ( cd "$REPO" && bash ../rust-fs-core/scripts/tier.sh "$@" ) 2>&1; }
+run_tier() {
+    FS_CORE_CALLER="$work" bash "$REPO/../rust-fs-core/scripts/tier.sh" "$@" 2>&1
+}
 
-# Passed, but printed too much: status 65, distinct from a failing suite.
-out="$(run_tier ob-loud ob-loud 5 0 -- \
-        sh -c 'i=0; while [ $i -lt 40 ]; do echo line $i; i=$((i+1)); done')"
-rc=$?
-[ "$rc" = 65 ] && ok "a tier over its line budget exits 65" \
-               || fail "a tier over its line budget exits 65 (got $rc)"
-case "$out" in
-    *"printed 40 lines (budget 5)"*) ok "the breach names the count" ;;
-    *) fail "the breach names the count: $out" ;;
-esac
-[ "$(wc -l < "$REPO/tmp/logs/ob-loud.log" | tr -d ' ')" = 40 ] \
-    && ok "the log keeps every line the run printed" \
-    || fail "the log keeps every line the run printed"
+check_boundary() {
+    local expected_status=$1 expected_message=$2
+    if [ "$rc" = "$expected_status" ] && [[ "$out" == *"$expected_message"* ]]; then
+        ok "$unit: $3"
+    else
+        fail "$unit: expected exit $expected_status and '$expected_message', got exit $rc: $out"
+    fi
+}
+
+for unit in lines bytes; do
+    case "$unit" in
+        lines) line_budget=10; byte_budget=0; count=-l; emit='yes line | head -n "$1"' ;;
+        bytes) line_budget=0; byte_budget=10; count=-c; emit='printf "%*s" "$1" x' ;;
+    esac
+
+    out="$(run_tier ob-limit ob-limit "$line_budget" "$byte_budget" -- sh -c "$emit" emit 11)"
+    rc=$?
+    check_boundary 0 "WARNING over budget: ob-limit printed 11 $unit (budget 10, fails above 11)" "110% warns and exits 0"
+    [ "$(wc "$count" < "$work/tmp/logs/ob-limit.log" | tr -d ' ')" = 11 ] \
+        && ok "the log keeps all 11 $unit" \
+        || fail "the log keeps all 11 $unit"
+
+    out="$(run_tier ob-over ob-over "$line_budget" "$byte_budget" -- sh -c "$emit" emit 12)"
+    rc=$?
+    check_boundary 65 "FAILED, more than 10% over budget: ob-over passed, but printed 12 $unit (budget 10, fails above 11)" "the first count above 110% exits 65"
+
+    out="$(run_tier ob-bad-over ob-bad-over "$line_budget" "$byte_budget" -- sh -c "$emit; exit 7" emit 12)"
+    rc=$?
+    check_boundary 7 "ob-bad-over: FAILED (exit 7)" "a failing command keeps exit 7"
+done
 
 # Under budget: one verdict line naming the log, and the output NOT on the
 # terminal.
@@ -158,4 +177,4 @@ if [ "$fails" -gt 0 ]; then
     echo "FAIL  $fails output-budget violation(s)" >&2
     exit 1
 fi
-echo "PASS  every tier is budgeted, the wrapper comes from rust-fs-core, and a breached budget fails the run"
+echo "PASS  every tier is budgeted, the wrapper comes from rust-fs-core, and passing tiers warn up to 10% over budget and fail above that"

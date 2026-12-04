@@ -71,11 +71,9 @@ name: CI
 # reads the result summaries for the standalone targets.
 #
 # THE OUTPUT BUDGET IS IN THE TASKS, so it is in this workflow too. Each
-# tier writes its full output to tmp/logs/<tier>.log and prints a verdict;
-# a tier that prints more than its measured budget FAILS (exit 65), which
-# is how a job that starts emitting thousands of lines turns red here
-# rather than being noticed by whoever scrolls it next. See the budget
-# table at the top of chores.yml.
+# tier writes its full output to tmp/logs/<tier>.log and prints a verdict.
+# A passing tier warns up to 10% over either measured budget and fails
+# above that (exit 65). See the budget table at the top of chores.yml.
 
 on:
   push:

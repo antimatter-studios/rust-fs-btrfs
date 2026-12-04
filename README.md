@@ -302,8 +302,9 @@ the path of the log under `tmp/logs/` that holds everything else. A failing
 tier is one line as well — its status and its log — unless
 `OUTPUT_BUDGET_FAIL_TAIL=N` asks for the last N lines. `chore test --
 --verbose` (or `OUTPUT_BUDGET_VERBOSE=1`) streams the whole run. Each tier
-carries a **measured output budget**, and a tier that prints more than it is
-allowed to fails the build (exit 65) — the table is at the top of `chores.yml`.
+carries a **measured output budget** for lines and bytes. A passing tier warns
+up to 10% over either limit and fails above that (exit 65). A failing command
+keeps its exit status. The budget table is at the top of `chores.yml`.
 
 The runner and the wrapper enforcing that are `scripts/tier.sh` and
 `scripts/output-budget.sh` from **rust-fs-core**, run in place from the sibling
@@ -326,7 +327,7 @@ cargo build --release
 ```
 
 The test tiers and lints run rust-fs-core's scripts in place from a sibling checkout;
-`chore siblings` puts it at `../rust-fs-core` at the pinned tag.
+`chore siblings` puts it at `../rust-fs-core` using `FS_CORE_SCRIPTS_REF` from `chores.yml`.
 
 To build against an unreleased rust-fs-core, override the registry version locally with a
 `.cargo/config.toml` in this repository (git ignores it):
