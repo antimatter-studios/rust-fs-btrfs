@@ -20,13 +20,13 @@ template = source.split('r#"set -euo pipefail', 1)[1].split('"#,', 1)[0]
 box = Path(sys.argv[2])
 paths = {name: shlex.quote(str(box / name)) for name in ("dir", "image", "stdout", "stderr", "status")}
 (box / "image").touch()
-commands = dict(paths, clear="true", script=shlex.quote('exit "${RELEASE_TEST_SCRIPT_STATUS:-0}"'))
+commands = dict(paths, clear="true", guest_work="guest_work() { mktemp -d; }", script=shlex.quote('exit "${RELEASE_TEST_SCRIPT_STATUS:-0}"'))
 template = "set -euo pipefail" + template
 (box / "guest.sh").write_text(template.format(
-    **commands, local_scratch=1, losetup="--read-only", options="ro", copy_back="true",
+    **commands, local_scratch=1, mode="ro", losetup="--read-only", options="ro", copy_back="true",
 ))
 (box / "guest-copy.sh").write_text(template.format(
-    **commands, local_scratch=0, losetup="", options="rw",
+    **commands, local_scratch=0, mode="rw", losetup="", options="rw",
     copy_back='test -e "$RELEASE_TEST_BOX/detached" && touch "$RELEASE_TEST_BOX/copied"',
 ))
 PY
