@@ -25,6 +25,6 @@
 - On a volume without a free-space tree, `refuse_cached_in_use` in
   `src/block_group.rs` returns `Ok`, so the allocator can still reuse an
   extent whose record is lost. The probe overwrote a 64 KiB file.
-- For #865, a write across preallocated space that is refused partway leaves
-  the volume naming its old state, but bytes in free space, or in the
-  preallocated extent, may differ. On a pool it can still commit half.
+- A write across preallocated space that is refused partway leaves the volume
+  naming its old state, but bytes in free space, or in the preallocated extent,
+  may differ. On a pool it can still commit half. (#865)
