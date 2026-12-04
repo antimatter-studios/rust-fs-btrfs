@@ -4,9 +4,11 @@
 //! No fixture, no VM: each image is made by this crate's own `mkfs`, and
 //! each damaged one by editing one record of it.
 
-use crate::chunk::{objectid, DiskKey};
+use crate::chunk::{key_type, objectid, DiskKey};
+use crate::fs::{file_extent as fe, EXTENT_DATA_KEY};
 use crate::inode::{offsets as io, INODE_ITEM_KEY, INODE_NODATASUM};
 use crate::leaf_edit::OwnedItem;
+use crate::superblock::le64;
 use crate::transaction::{DataWrite, ItemEdit};
 use crate::{mkfs, Filesystem, Result};
 use fs_btrfs_test_support::{assert_image_unchanged, scratch_image, snapshot_image, ScratchImage};
@@ -62,6 +64,17 @@ fn set_flags(fs: &mut Filesystem, ino: u64, flags: u64) {
         fs,
         vec![(objectid::FS_TREE, put(key(ino, INODE_ITEM_KEY, 0), raw))],
     );
+}
+
+/// The file's first extent item.
+fn extent_item(fs: &Filesystem, ino: u64) -> Vec<u8> {
+    fs.item_bytes(key(ino, EXTENT_DATA_KEY, 0))
+        .unwrap()
+        .unwrap()
+}
+
+fn bytenr(fs: &Filesystem, ino: u64) -> u64 {
+    le64(&extent_item(fs, ino), fe::DISK_BYTENR)
 }
 
 fn metadata_group(fs: &Filesystem) -> crate::block_group::BlockGroup {
@@ -212,4 +225,29 @@ fn what_does_not_fit_leaves_every_byte() {
         vec![(objectid::FS_TREE, put(key(ino, INODE_ITEM_KEY, 0), raw))],
     );
     refused(&image, &mut fs, "link count", |fs| fs.link(ino, root, b"l"));
+}
+
+/// A free-space tree that calls a file's extent free is not trimmed by.
+#[test]
+fn a_trim_never_discards_an_extent_in_use() {
+    let (image, mut fs) = volume("refused-trim");
+    let ino = file(&mut fs, "kept", 0x41, 65_536);
+    let at = bytenr(&fs, ino);
+    damage(
+        &mut fs,
+        vec![(
+            objectid::FREE_SPACE_TREE,
+            put(key(at, key_type::FREE_SPACE_EXTENT, 65_536), Vec::new()),
+        )],
+    );
+    let mut discarded = Vec::new();
+    let why = refused(&image, &mut fs, "trim", |fs| {
+        fs.trim(&mut |range| {
+            discarded.push(*range);
+            Ok(())
+        })
+        .map(|_| ())
+    });
+    assert!(why.contains("free-space tree"), "{why}");
+    assert!(discarded.is_empty(), "{discarded:?}");
 }
