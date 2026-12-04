@@ -107,7 +107,8 @@ fn refused<T: std::fmt::Debug>(
 }
 
 /// With no room for a tree block every change is refused before its first
-/// write.
+/// write. Those of one commit always were; a write to preallocated space put
+/// its data there first.
 #[test]
 fn no_room_for_a_tree_block_leaves_every_byte() {
     let (image, mut fs) = volume("refused-no-metadata");
@@ -151,6 +152,11 @@ fn no_room_for_a_tree_block_leaves_every_byte() {
         ),
         ("shrink", Box::new(move |fs| fs.truncate(ino, 10))),
         ("grow", Box::new(move |fs| fs.truncate(small, 100_000))),
+        ("punch", Box::new(move |fs| fs.punch_hole(ino, 100, 20_000))),
+        (
+            "fallocate",
+            Box::new(move |fs| fs.fallocate(small, 0, 100_000, false)),
+        ),
         (
             "clone",
             Box::new(move |fs| fs.clone_range(ino, 0, pre, 0, 65_536)),
@@ -183,6 +189,14 @@ fn no_room_for_a_tree_block_leaves_every_byte() {
         (
             "default subvolume",
             Box::new(move |fs| fs.set_default_subvolume(sub)),
+        ),
+        (
+            "write over preallocation",
+            Box::new(move |fs| fs.write(pre, 8192, &[1; 4096]).map(|_| ())),
+        ),
+        (
+            "punch in preallocation",
+            Box::new(move |fs| fs.punch_hole(pre, 10, 100)),
         ),
     ];
     for (what, change) in changes {

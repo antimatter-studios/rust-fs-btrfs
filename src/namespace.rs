@@ -915,6 +915,15 @@ impl Filesystem {
             invalidate_free_space_tree: false,
             ..Default::default()
         };
+        // The data, to every mirror, before any tree block: until the commit
+        // lands nothing names a new extent, and a preallocated one still
+        // reads as zeros.
+        for (at, bytes) in &write.contents {
+            self.mirror_spans(*at, bytes.len())?;
+        }
+        for (at, bytes) in &write.contents {
+            self.write_logical_all_mirrors(*at, bytes)?;
+        }
         if clear_log {
             self.commit_clearing_log(&blocks, &commit)?;
         } else {

@@ -427,15 +427,6 @@ impl Filesystem {
             data: raw,
         }));
 
-        // The data, to every mirror, before any tree block: until the commit
-        // lands nothing names a new extent, and a preallocated item still
-        // reads as zeros.
-        for (at, bytes) in &written {
-            self.mirror_spans(*at, bytes.len())?;
-        }
-        for (at, bytes) in &written {
-            self.write_logical_all_mirrors(*at, bytes)?;
-        }
         let write = DataWrite {
             root: self.written_tree(),
             ino,
@@ -446,6 +437,7 @@ impl Filesystem {
             releases,
             unrefs,
             shares,
+            contents: written,
             ..Default::default()
         };
         self.commit_write(write, generation)

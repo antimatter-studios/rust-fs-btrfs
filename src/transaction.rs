@@ -383,6 +383,9 @@ pub(crate) struct DataWrite {
     /// Tree blocks gaining a reference from a tree the change makes (#700):
     /// the children of a snapshot's copied root.
     pub block_refs: Vec<TreeBlockRef>,
+    /// Data the commit writes, each piece at its address, once the whole
+    /// change is planned and nothing more can refuse it.
+    pub contents: Vec<(u64, Vec<u8>)>,
 }
 
 /// A tree block gaining a keyed reference (#700), as each child of a copied

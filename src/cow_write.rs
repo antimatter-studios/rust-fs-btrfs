@@ -1305,11 +1305,8 @@ impl Filesystem {
             },
             data: raw,
         }));
-        // The data, to every mirror, before the commit that makes the
-        // item regular: until then the item still reads as zeros.
-        self.mirror_spans(at, bytes.len())?;
-        self.write_logical_all_mirrors(at, &bytes)?;
-        let csum_edits = self.csum_edits(&[], &[(at, bytes)], summed)?;
+        let contents = vec![(at, bytes)];
+        let csum_edits = self.csum_edits(&[], &contents, summed)?;
         let write = DataWrite {
             root: self.written_tree(),
             ino,
@@ -1318,6 +1315,7 @@ impl Filesystem {
             csum_edits,
             shares,
             unrefs,
+            contents,
             ..Default::default()
         };
         self.commit_write(write, generation)?;
