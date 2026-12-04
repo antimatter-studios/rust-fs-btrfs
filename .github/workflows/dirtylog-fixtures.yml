@@ -7,6 +7,7 @@ name: Kernel-made dirty-log fixtures
 # and their transcripts, not replay, which the full pipeline still owns.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - scripts/ci-ensure-build-packages.sh
       - test-disks/guest-build-images.sh
@@ -25,6 +26,7 @@ env:
 
 jobs:
   dirtylog-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -34,6 +36,7 @@ jobs:
         run: runner-gate pick linux-x64-kvm
 
   dirtylog:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: dirtylog fixtures (harness VM, x86_64 KVM)
     needs: dirtylog-gate
     runs-on: ${{ needs.dirtylog-gate.outputs.runner }}
