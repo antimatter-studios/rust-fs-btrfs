@@ -39,6 +39,16 @@ kernel then reads. The fixtures are the `dirtylog` recipes in
 | A directory range over name hashes (`DIR_LOG_ITEM`) | `a_log_with_a_hashed_directory_range_is_refused_without_writing` (`log_tree_kernel.rs`) |
 | Logged data that does not match its logged checksums | `a_log_whose_data_disagrees_with_its_checksums_is_refused_without_writing` (`log_tree_kernel.rs`) |
 | A committed extended-reference name, removed from an inode logged only to say it exists | `an_exists_only_inode_losing_an_extended_reference_name_is_refused_without_writing` (`log_replay_removed_extref.rs`, constructed log) |
+| A name removed from a symbolic link or a device, FIFO or socket node that keeps other names | `a_link_or_node_keeping_another_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A name removed from an inode that the log holds in full | `a_name_of_an_inode_the_log_holds_in_full_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A directory losing its name while it is not empty | `a_directory_that_holds_a_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A directory losing its name while its size counts a name it lacks | `a_directory_whose_size_counts_a_name_it_lacks_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A removed inode that has an orphan item | `an_inode_with_an_orphan_item_losing_its_last_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A removed inode with an item replay does not delete, such as fs-verity's | `an_inode_with_verity_items_losing_its_last_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A committed symbolic link or device, FIFO or socket node that the log holds | `a_committed_link_or_node_the_log_holds_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+
+The constructed volumes do not show that a kernel writes these shapes. Each
+one shows that replay refuses the shape, and writes nothing, if it meets it.
 
 ## Refused before any write, without a test of its own
 
@@ -46,12 +56,7 @@ These come from reading `Filesystem::replay_inode_only_log`. No fixture holds
 them, so nothing yet shows that a kernel writes them.
 
 - A name in an `INODE_EXTREF` item, removed from a file that keeps other names.
-- A name removed from a symbolic link or a device, FIFO or socket node that
-  keeps other names.
-- A name removed from an inode that the log holds in full or creates.
-- A directory losing its name while it is not empty.
-- A removed inode that has orphan items.
-- A committed symbolic link or device, FIFO or socket node that the log holds.
+- A name removed from an inode that the log creates.
 
 ## Hashed directory ranges
 

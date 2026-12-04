@@ -114,6 +114,7 @@ mod suite {
     mod leaf_split;
     mod leaf_split_oracle;
     mod link_extref_kernel;
+    mod log_replay_kept_items;
     mod log_replay_removed_extref;
     mod log_tree_kernel;
     mod lookup_by_name_key;

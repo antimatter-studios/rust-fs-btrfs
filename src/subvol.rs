@@ -1799,10 +1799,10 @@ impl Filesystem {
 const ROOT_SUBVOL_DEAD: u64 = 1 << 48;
 
 /// `BTRFS_ORPHAN_OBJECTID`: the objectid orphan items are filed under.
-const ORPHAN_OBJECTID: u64 = -5i64 as u64;
+pub(crate) const ORPHAN_OBJECTID: u64 = -5i64 as u64;
 
 /// `BTRFS_ORPHAN_ITEM_KEY`: in the root tree, a tree the cleaner drops.
-const ORPHAN_ITEM_KEY: u8 = 48;
+pub(crate) const ORPHAN_ITEM_KEY: u8 = 48;
 
 /// `BTRFS_UUID_KEY_RECEIVED_SUBVOL`: a UUID tree item naming the
 /// subvolumes received from the one whose UUID it is filed under.

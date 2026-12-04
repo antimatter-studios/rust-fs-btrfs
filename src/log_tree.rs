@@ -42,6 +42,7 @@ use crate::dir::{self, DirEntry, DIR_INDEX_KEY};
 use crate::error::{Error, Result};
 use crate::fs::{root_item, Filesystem, EXTENT_DATA_KEY, ROOT_ITEM_KEY};
 use crate::inode::{FileType, Inode, INODE_ITEM_KEY, INODE_REF_KEY};
+use crate::subvol::{ORPHAN_ITEM_KEY, ORPHAN_OBJECTID};
 
 /// `BTRFS_TREE_LOG_OBJECTID`: the objectid a log tree's `ROOT_ITEM` is
 /// filed under in the log root tree.
@@ -1167,13 +1168,28 @@ impl Filesystem {
                             return Err(Error::DirtyLog);
                         }
                         let summed = inode.flags & INODE_NODATASUM == 0;
-                        for kind in [
+                        let kinds = [
                             INODE_ITEM_KEY,
                             INODE_REF_KEY,
                             INODE_EXTREF_KEY,
                             dir::XATTR_ITEM_KEY,
                             EXTENT_DATA_KEY,
-                        ] {
+                        ];
+                        // An item of any other kind, such as a verity file's
+                        // descriptor and Merkle tree, would be left behind
+                        // (#817).
+                        let mut strange = false;
+                        tree.for_each_from(root, &key(child, 0, 0), &mut |k, _| {
+                            strange = k.objectid == child && !kinds.contains(&k.key_type);
+                            Ok(k.objectid == child && !strange)
+                        })?;
+                        // So would its orphan item, which is filed under
+                        // `ORPHAN_OBJECTID`, with the inode as its offset.
+                        let orphan = key(ORPHAN_OBJECTID, ORPHAN_ITEM_KEY, child);
+                        if strange || tree.search(root, &orphan)?.is_some() {
+                            return Err(Error::DirtyLog);
+                        }
+                        for kind in kinds {
                             for item in tree.find_all(root, child, kind)? {
                                 if let Some(r) = (kind == EXTENT_DATA_KEY)
                                     .then(|| file_ref(item.key.offset, &item.data))
@@ -1183,10 +1199,6 @@ impl Filesystem {
                                 }
                                 edits.push(ItemEdit::Delete(item.key));
                             }
-                        }
-                        // Orphan items are not deleted here.
-                        if !tree.find_all(root, child, 48)?.is_empty() {
-                            return Err(Error::DirtyLog);
                         }
                     }
                     // Logged names the directory lacks.
