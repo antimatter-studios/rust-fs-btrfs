@@ -2463,7 +2463,7 @@ mod tests {
         fn an_empty_dup_chunk_has_two_device_extents_and_the_kernel_writes_and_scrubs_it() {
             use fs_btrfs_test_support::{
                 assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok,
-                oracle, temp_path,
+                oracle, temp_path, tree_has_item,
             };
             use fs_core::{BlockDevice, FileDevice};
             use std::sync::Arc;
@@ -2536,7 +2536,10 @@ mod tests {
                 new
             };
             let chunks = dump_tree(&img, "chunk");
-            assert!(chunks.contains(&format!("CHUNK_ITEM {new})")), "{chunks}");
+            assert!(
+                tree_has_item(&chunks, &format!(" CHUNK_ITEM {new})")),
+                "{chunks}"
+            );
             assert!(chunks.contains("type DATA|DUP"), "{chunks}");
             assert_btrfs_check_clean(&img, "after removing the single data group");
             let wrote = guest_kernel_write_ok(

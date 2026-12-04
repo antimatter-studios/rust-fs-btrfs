@@ -731,6 +731,11 @@ pub fn tree_item<'a>(dump: &'a str, key: &str) -> Option<Vec<&'a str>> {
     Some(std::iter::once(header).chain(body).collect())
 }
 
+/// Whether the dump contains a leaf item whose key holds `key`.
+pub fn tree_has_item(dump: &str, key: &str) -> bool {
+    dump.lines().any(|line| tree_item_header(line, key))
+}
+
 /// How many leaf items have a key holding `key`. Node pointers are not items.
 pub fn tree_item_count(dump: &str, key: &str) -> usize {
     dump.lines()

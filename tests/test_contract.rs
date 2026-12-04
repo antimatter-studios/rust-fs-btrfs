@@ -110,6 +110,51 @@ fn a_reader_of_a_first_item_in_its_leaf_passes_over_the_node_pointer() {
     assert_eq!(fs_btrfs_test_support::dev_extent_owners(devices), owners);
 }
 
+#[test]
+fn tree_key_presence_requires_a_leaf_item() {
+    use fs_btrfs_test_support::tree_has_item;
+
+    let cases = [
+        ("259 EXTENT_DATA 4096", "key (259 EXTENT_DATA 4096)"),
+        ("259 EXTENT_DATA 4096", "key (259 EXTENT_DATA "),
+        (
+            "FIRST_CHUNK_TREE CHUNK_ITEM 22020096",
+            " CHUNK_ITEM 22020096)",
+        ),
+        ("13631488 BLOCK_GROUP_ITEM 8388608", " BLOCK_GROUP_ITEM "),
+        (
+            "13631488 BLOCK_GROUP_ITEM 8388608",
+            "key (13631488 BLOCK_GROUP_ITEM ",
+        ),
+        ("1 DEV_EXTENT 13631488", " DEV_EXTENT 13631488)"),
+        ("259 INODE_ITEM 0", "key (259 "),
+        ("ORPHAN ORPHAN_ITEM 257", "ORPHAN ORPHAN_ITEM 257)"),
+        ("257 ROOT_ITEM 0", "(257 ROOT_ITEM "),
+        ("13631488 FREE_SPACE_BITMAP 8388608", " FREE_SPACE_BITMAP "),
+        ("FREE_SPACE UNTYPED 22020096", "key (FREE_SPACE UNTYPED "),
+    ];
+    let mut false_positives = Vec::new();
+    for (key, query) in cases {
+        let node = format!("node 30408704 level 1 items 1\n\tkey ({key}) block 30425088 gen 7\n");
+        if tree_has_item(&node, query) {
+            false_positives.push(query);
+        }
+
+        let with_leaf = format!(
+            "{node}leaf 30425088 items 1 free space 15800 generation 7 owner 5\n\
+             \titem 0 key ({key}) itemoff 15844 itemsize 439\n"
+        );
+        assert!(
+            tree_has_item(&with_leaf, query),
+            "missing leaf item for {query:?}"
+        );
+    }
+    assert!(
+        false_positives.is_empty(),
+        "node pointers matched {false_positives:?}"
+    );
+}
+
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }

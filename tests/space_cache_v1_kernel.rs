@@ -31,7 +31,7 @@ use fs_btrfs::error::Error;
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_super, dump_tree, guest_kernel_write_ok, oracle,
-    read_image_region, sha256_hex, unique_temp_path,
+    read_image_region, sha256_hex, tree_has_item, unique_temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};
@@ -105,7 +105,7 @@ impl Scratch {
             "{when}: the kernel did not save a v1 cache at its last commit"
         );
         assert!(
-            dump_tree(&image, "1").contains("FREE_SPACE UNTYPED"),
+            tree_has_item(&dump_tree(&image, "1"), "key (FREE_SPACE UNTYPED "),
             "{when}: the root tree holds no v1 space cache header"
         );
     }

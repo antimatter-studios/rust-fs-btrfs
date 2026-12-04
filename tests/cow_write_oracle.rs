@@ -32,7 +32,7 @@
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    sha256_hex, temp_path, tree_item_count, tree_item_header,
+    sha256_hex, temp_path, tree_has_item, tree_item_count, tree_item_header,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::collections::{BTreeMap, BTreeSet};
@@ -4014,7 +4014,7 @@ fn a_write_at_the_start_or_end_of_a_preallocated_item_splits_it_in_two() {
         let starts = |ino: u64| -> Vec<u64> {
             [0, PART as u64, (LEN - PART) as u64]
                 .into_iter()
-                .filter(|at| tree.contains(&format!("key ({ino} EXTENT_DATA {at})")))
+                .filter(|at| tree_has_item(&tree, &format!("key ({ino} EXTENT_DATA {at})")))
                 .collect()
         };
         assert_eq!(
@@ -4160,7 +4160,7 @@ fn a_write_in_the_middle_of_a_preallocated_item_splits_it_in_three() {
     let starts = |ino: u64| -> Vec<u64> {
         [0, PART as u64, 2 * PART as u64]
             .into_iter()
-            .filter(|at| tree.contains(&format!("key ({ino} EXTENT_DATA {at})")))
+            .filter(|at| tree_has_item(&tree, &format!("key ({ino} EXTENT_DATA {at})")))
             .collect()
     };
     assert_eq!(
@@ -4310,7 +4310,7 @@ fn a_write_spanning_a_regular_extent_and_a_preallocated_item_is_written() {
     let starts = |ino: u64| -> Vec<u64> {
         [0, HALF as u64, REG as u64, (HALF + REG) as u64]
             .into_iter()
-            .filter(|at| tree.contains(&format!("key ({ino} EXTENT_DATA {at})")))
+            .filter(|at| tree_has_item(&tree, &format!("key ({ino} EXTENT_DATA {at})")))
             .collect()
     };
     assert_eq!(
@@ -5209,7 +5209,7 @@ fn a_write_spanning_a_kept_preallocated_items_end_and_the_files_end_is_written()
     let starts = |ino: u64| -> Vec<u64> {
         (0..(AT + PART) as u64)
             .step_by(4096)
-            .filter(|at| tree.contains(&format!("key ({ino} EXTENT_DATA {at})")))
+            .filter(|at| tree_has_item(&tree, &format!("key ({ino} EXTENT_DATA {at})")))
             .collect()
     };
     assert_eq!(
@@ -5378,7 +5378,7 @@ fn a_growing_write_into_space_preallocated_past_the_end_is_written_in_place() {
         let starts = |ino: u64| -> Vec<u64> {
             (0..(OLD + KEPT) as u64)
                 .step_by(4096)
-                .filter(|at| tree.contains(&format!("key ({ino} EXTENT_DATA {at})")))
+                .filter(|at| tree_has_item(&tree, &format!("key ({ino} EXTENT_DATA {at})")))
                 .collect()
         };
         assert_eq!(
