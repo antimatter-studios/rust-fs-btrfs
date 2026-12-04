@@ -117,6 +117,9 @@ cli_stat_kernel           1
 # `subvolume delete`, removed and refused; `subvolume snapshot`, taken,
 # refused and refused for a tree taller than a leaf (#267).
 cli_subvolume             9
+cli_write_atomic          6
+cli_write_atomic_check    1
+cli_write_atomic_cuts     10
 cli_write_kernel          1
 cli_xattr                 2
 cli_xattr_kernel          2
