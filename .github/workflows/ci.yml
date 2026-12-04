@@ -25,11 +25,10 @@ name: CI
 #                architecture-independent (they read the same images) and
 #                are covered by `test`; so are the script tests, which
 #                check the tree rather than the machine.
-#   (weekly)     `chore test:vm`, the whole suite COMPILED AND RUN INSIDE
-#                the guest, is how a macOS host runs a Linux suite. It runs
-#                weekly in guest-suite.yml, not here: it runs no test the
-#                jobs above do not, and cost 31 minutes and 20 GB written
-#                on every run.
+#   (removed)    `chore test:vm`, the whole suite COMPILED AND RUN INSIDE
+#                the guest, is how a macOS host runs a Linux suite. CI does
+#                not run it: it runs no test the jobs above do not, and
+#                cost 31 minutes and 20 GB written on every run.
 #   test-kernel-new
 #                `chore test:kernel-new`: the suites that need a 6.7 or
 #                later kernel, on the harness's Debian 13 guest.
