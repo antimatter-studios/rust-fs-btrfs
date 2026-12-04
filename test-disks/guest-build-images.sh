@@ -2255,7 +2255,7 @@ if kind == 'compressedinline':
     assert any(n < r for n, r in inline), (kind, 'native dump shows no compressed inline extent', inline)
 if kind == 'compressedcut':
     # The logged write is its own uncompressed sector at 32768.
-    logged = re.search(r'EXTENT_DATA 32768\)[\s\S]*?extent compression (\d+)', dump)
+    logged = re.search(r'EXTENT_DATA 32768\) itemoff (?:(?!\bkey \()[\s\S])*?extent compression (\d+)', dump)
     assert logged and logged.group(1) == '0', (kind, 'native dump shows no plain logged sector at 32768')
 PY2
     if [ "$kind" = compressedcut ]; then
@@ -2676,8 +2676,10 @@ build_feature_verity() {
         exit 1
     }
 
+    # The item and its own lines only: a node's pointer to the leaf can carry
+    # the item's key. tests/scripts/fixture-dump-items.sh holds this.
     disk=$(btrfs inspect-internal dump-tree -t 5 "$img" \
-        | awk -v k="($ino EXTENT_DATA 0)" 'index($0, k) { found = 1; next }
+        | awk -v k="($ino EXTENT_DATA 0)" '/key \(/ { found = $1 == "item" && index($0, k); next }
                                            found && /extent data disk byte/ { print $5; exit }')
     phys=$(btrfs-map-logical -l $((disk + 4096)) -b 4096 "$img" 2>/dev/null \
         | awk '$1 == "mirror" && $2 == 1 { print $6; exit }')
@@ -2863,7 +2865,7 @@ build_scrub_parity() {
     # stripe_len, stripes, then each stripe as devid:offset in stripe order.
     local chunk
     chunk=$(btrfs inspect-internal dump-tree -t chunk "${loops[0]}" | awk -v x="$x" '
-        /CHUNK_ITEM/ { logical = $6; sub(/\)$/, "", logical); next }
+        $1 == "item" && /CHUNK_ITEM/ { logical = $6; sub(/\)$/, "", logical); next }
         $1 == "length" { len = $2; stripe_len = $6; type = $8; next }
         $1 == "stripe" && $3 == "devid" {
             dev[$2] = $4; off[$2] = $6; n = $2 + 1
@@ -3107,7 +3109,7 @@ build_squota() {
     # extent that predates simple quotas being enabled. Only a kernel
     # that knows the feature writes them, and this guest's does not.
     printf '# owner references: %s\n' "$("$STATIC_PROGS/btrfs" inspect-internal \
-        dump-tree -t extent "$img" | grep -c 'EXTENT_OWNER_REF' || true)" >> "$manifest"
+        dump-tree -t extent "$img" | grep -c '^[[:space:]]*item .* EXTENT_OWNER_REF .* itemoff ' || true)" >> "$manifest"
     "$STATIC_PROGS/btrfs" check --readonly "$img" >/dev/null 2>&1 || {
         echo "guest-build-images: btrfs check does not find btrfs-squota clean" >&2
         "$STATIC_PROGS/btrfs" check --readonly "$img" >&2 || true
