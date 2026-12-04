@@ -104,6 +104,8 @@ cli_ls_recursive_kernel   3
 # Chains the kernel then sees, and every refusal the kernel's own mkdir -p
 # gives, put to mkdir --parents (#414).
 cli_mkdir_kernel          2
+# A chain that cannot be finished leaves every byte; no tool, no guest.
+cli_mkdir_parents_refused 1
 cli_mkfs_kernel           5
 cli_oracle                3
 # read, xattr and export never write over the image they read.
@@ -224,7 +226,7 @@ leaf_split_oracle         1
 # The host unit tier executed 404 library cases on 2026-11-04 after the
 # two preallocation crossing regressions, with ten host cases left to the
 # full suite (#772, #773).
-lib                       404
+lib                       415
 link_extref_kernel        1
 log_replay_kept_items     7
 log_replay_removed_extref 2
