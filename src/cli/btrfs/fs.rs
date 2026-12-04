@@ -268,6 +268,16 @@ fn command() -> Cmd {
                         .help("Position inside the file; positioned writes are not implemented (exit 3)"),
                 )
                 .arg(
+                    Arg::new("atomic")
+                        .long("atomic")
+                        .action(ArgAction::SetTrue)
+                        .help(
+                            "Replace the file in one transaction: stage the new contents beside \
+                             it and rename them over it, so a crash leaves the old file or the \
+                             new one",
+                        ),
+                )
+                .arg(
                     Arg::new("path")
                         .value_name("PATH")
                         .required(true)
@@ -276,17 +286,32 @@ fn command() -> Cmd {
                 .after_help(
                     "Examples:\n  fs.btrfs disk.img write /vm/disk.raw < disk.raw\n  \
                      fs.btrfs disk.img read /db/data | fix-up | fs.btrfs disk.img write /db/data\n  \
+                     fs.btrfs disk.img write --atomic /etc/config < config.new\n  \
                      fs.btrfs disk.img write --at 0 /f < payload.bin\n\n\
                      --at is a byte position inside the file: positioned writes are not \
                      implemented and exit 3 before reading stdin or opening TARGET, even \
                      at zero. --offset remains the filesystem's position inside TARGET.\n\n\
                      The file must exist and get at least as many bytes as it already holds. \
-                     A NODATACOW file (chattr +C) is overwritten in place, at the same length; \
-                     any other is written copy-on-write into new extents, growing it where the \
-                     library can, and committed as one transaction. A new file is `create`'s \
-                     to make and a shorter one `truncate`'s to cut, so both are refused with \
-                     exit status 3, as is anything the library cannot write yet, with the \
-                     reason (rust-fs-btrfs#261).",
+                     A NODATACOW file (chattr +C) is overwritten in place, at the same length, \
+                     so a crash or power loss part-way through can leave it half written: \
+                     part old bytes, part new. Any other is written copy-on-write into new \
+                     extents, growing it where the library can, and committed as one \
+                     transaction. A new file is `create`'s to make and a shorter one \
+                     `truncate`'s to cut, so both are refused with exit status 3, as is \
+                     anything the library cannot write yet, with the reason \
+                     (rust-fs-btrfs#261).\n\n\
+                     --atomic replaces the file instead of writing into it, at any length: \
+                     the new contents are written to a new file beside it, \
+                     .fs-btrfs-write-PID.partial, with its mode, owner and extended \
+                     attributes, and renamed over it in one committed transaction, so a crash \
+                     leaves PATH holding exactly the old contents or the new ones. A crash \
+                     before the rename can leave the staged file beside it, which rm \
+                     removes. --atomic refuses with exit 3, before opening TARGET for \
+                     writing, a file with several names (renaming over one would leave the \
+                     others on the old contents), a file whose inode flags a new file in its \
+                     directory would not take, a NODATACOW file given any bytes, which this \
+                     library cannot write into a new file yet (rust-fs-btrfs#900), and --at, \
+                     which writes in place.",
                 ),
         )
         .subcommand(
@@ -772,6 +797,9 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
             }
         }
         "import" => super::import::import(target, offset, sub),
+        "write" if sub.get_flag("atomic") && sub.get_one::<u64>("at").is_some() => Err(
+            CliError::refused("--atomic does not apply to --at, which writes in place"),
+        ),
         "write" if sub.get_one::<u64>("at").is_some() => Err(CliError::not_implemented(
             "positioned write (--at) is not supported",
         )),
@@ -782,6 +810,9 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
             sub.get_one::<OsString>("name").map(os_bytes),
             sub.get_one("output"),
         ),
+        "write" if sub.get_flag("atomic") => {
+            super::atomic::write_atomic(target, offset, path_arg(sub))
+        }
         "write" => write(target, offset, path_arg(sub)),
         "mkdir" if sub.get_flag("parents") => mkdir_parents(target, offset, sub),
         "mkdir" | "create" | "rm" | "rmdir" | "ln" | "mv" => names(target, offset, verb, sub),

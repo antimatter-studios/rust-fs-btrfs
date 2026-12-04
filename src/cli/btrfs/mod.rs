@@ -7,6 +7,7 @@
 //! as "not shipped", where a name that answered "not implemented" would
 //! shadow btrfs-progs' own.
 
+pub mod atomic;
 pub mod device;
 pub mod fs;
 pub mod fsck;
