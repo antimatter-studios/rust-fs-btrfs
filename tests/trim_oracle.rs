@@ -21,7 +21,7 @@
 
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs::trim::TrimRange;
-use fs_btrfs_test_support::{dump_tree, fixture, temp_path, tree_item_header};
+use fs_btrfs_test_support::{dump_tree, fixture, temp_path, tree_has_item, tree_item_header};
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,7 +95,7 @@ fn progs_free(image: &Path) -> Vec<(u64, u64)> {
     let groups = progs_block_groups(image);
     let dump = dump_tree(image, "10");
     assert!(
-        !dump.contains("FREE_SPACE_BITMAP"),
+        !tree_has_item(&dump, " FREE_SPACE_BITMAP "),
         "{}: the free-space tree holds bitmaps, whose bits dump-tree does not print; this \
          fixture cannot be the reference",
         image.display()

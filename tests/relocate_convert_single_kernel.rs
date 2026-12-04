@@ -21,7 +21,7 @@ use fs_btrfs::chunk::{block_group as bg, ChunkProfile};
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    tree_item, unique_temp_path,
+    tree_has_item, tree_item, unique_temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::collections::BTreeMap;
@@ -216,13 +216,13 @@ fn a_dup_data_group_is_converted_to_single_reading_each_extent_from_the_copy_tha
     assert_eq!(one.len(), 1, "a single chunk has one stripe: {one:?}");
     let chunks = dump_tree(&image, "chunk");
     assert!(
-        !chunks.contains(&format!("CHUNK_ITEM {})", old.start)),
+        !tree_has_item(&chunks, &format!(" CHUNK_ITEM {})", old.start)),
         "the DUP chunk is still in the chunk tree:\n{chunks}"
     );
     let devices = dump_tree(&image, "dev");
     for at in &stripes {
         assert!(
-            !devices.contains(&format!("DEV_EXTENT {at})")),
+            !tree_has_item(&devices, &format!(" DEV_EXTENT {at})")),
             "the DUP chunk's device extent at {at} is still in the device tree:\n{devices}"
         );
     }

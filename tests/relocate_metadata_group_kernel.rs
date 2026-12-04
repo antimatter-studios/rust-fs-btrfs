@@ -7,7 +7,7 @@ use fs_btrfs::fs::Filesystem;
 use fs_btrfs::Error;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    unique_temp_path,
+    tree_has_item, unique_temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
 use sha2::{Digest, Sha256};
@@ -152,10 +152,16 @@ fn a_kernel_written_metadata_group_is_relocated_and_every_file_survives() {
         "tree blocks remain in old group: {inside:?}"
     );
     let chunks = dump_tree(&image, "chunk");
-    assert!(chunks.contains(&format!("CHUNK_ITEM {new})")));
-    assert!(!chunks.contains(&format!("CHUNK_ITEM {})", old.start)));
+    assert!(tree_has_item(&chunks, &format!(" CHUNK_ITEM {new})")));
+    assert!(!tree_has_item(
+        &chunks,
+        &format!(" CHUNK_ITEM {})", old.start)
+    ));
     let extents = dump_tree(&image, "extent");
-    assert!(!extents.contains(&format!("key ({} BLOCK_GROUP_ITEM ", old.start)));
+    assert!(!tree_has_item(
+        &extents,
+        &format!("key ({} BLOCK_GROUP_ITEM ", old.start)
+    ));
 
     let read = guest_kernel_read_ok(
         &image.to_string_lossy(),
