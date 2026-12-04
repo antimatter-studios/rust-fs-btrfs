@@ -228,7 +228,11 @@ impl Filesystem {
     /// Write `data` at `offset` in a regular file, and commit it.
     ///
     /// A `nodatacow` file is written in place, exactly as
-    /// [`Filesystem::write_at`] does. Any other file is written
+    /// [`Filesystem::write_at`] does, where every byte of the range lies in
+    /// an extent it already has. A write that grows it, or meets a hole,
+    /// preallocation or inline data, allocates as below, with no checksums
+    /// and no compression, as the kernel's nocow writeback falls back to
+    /// allocating (#900); later writes go in place. Any other file is written
     /// copy-on-write, as one committed transaction per call — see the
     /// [module documentation](crate::cow_write) for what that changes and what it
     /// still refuses. Nothing is written unless the whole range can be.
@@ -259,7 +263,9 @@ impl Filesystem {
             return Err(Error::NotAFile);
         }
         crate::verity::refuse_mutation(ino, inode.flags)?;
-        if inode.flags & INODE_NODATACOW != 0 {
+        if inode.flags & INODE_NODATACOW != 0
+            && self.nodatacow_has_blocks(&inode, offset, data.len())?
+        {
             if self.written_tree() != objectid::FS_TREE {
                 return Err(Error::UnsupportedFeature(format!(
                     "inode {ino} is nodatacow, and writing one in place is only implemented \
@@ -268,7 +274,40 @@ impl Filesystem {
             }
             return self.write_at(ino, offset, data);
         }
+        // A nodatacow write that meets a hole, preallocation, inline data
+        // or the end of the file has no blocks to overwrite there, so it
+        // allocates, as the kernel's nocow writeback falls back to
+        // allocating (#900): one transaction, with no checksums for a
+        // nodatasum file and no compression (`compression_for`).
         self.write_cow(&inode, offset, data, false)
+    }
+
+    /// Whether every byte of `[offset, offset + len)` of nodatacow `inode`
+    /// lies inside its size, in an extent with blocks behind it. Such a
+    /// write goes in place, with all of `write_at`'s refusals; any other
+    /// allocates.
+    fn nodatacow_has_blocks(&self, inode: &Inode, offset: u64, len: usize) -> Result<bool> {
+        let Some(end) = offset.checked_add(len as u64) else {
+            return Ok(true);
+        };
+        if end > inode.size {
+            return Ok(false);
+        }
+        let pieces = self.file_extents(inode.ino)?;
+        let mut pos = offset;
+        while pos < end {
+            let Some(piece) = pieces
+                .iter()
+                .find(|p| pos >= p.start && pos < p.start + p.len)
+            else {
+                return Ok(false);
+            };
+            if piece.inline || (piece.logical.is_none() && !piece.compressed) {
+                return Ok(false);
+            }
+            pos = piece.start + piece.len;
+        }
+        Ok(true)
     }
 
     /// Write `data` at `offset` in a copy-on-write file whose data is
