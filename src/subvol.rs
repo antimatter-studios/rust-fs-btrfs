@@ -343,6 +343,23 @@ fn path_of(id: u64, names: &std::collections::BTreeMap<u64, (u64, Vec<u8>)>) -> 
 }
 
 impl Filesystem {
+    /// The path of file `ino` from this tree's top directory, by the first
+    /// name it has.
+    pub(crate) fn file_path(&self, ino: u64) -> Result<Vec<u8>> {
+        let ((_, _, parent), data) = self
+            .item_run(ino, crate::inode::INODE_REF_KEY)?
+            .into_iter()
+            .next()
+            .ok_or(Error::NotFound)?;
+        let name = inode_ref_name(&data).ok_or(Error::NotFound)?;
+        let mut path = self.directory_path(parent)?;
+        if !path.is_empty() {
+            path.push(b'/');
+        }
+        path.extend(name);
+        Ok(path)
+    }
+
     /// The path of directory `dir` from this tree's top directory: the
     /// name in each directory's one `INODE_REF`, up to the top directory,
     /// whose own path is empty.
