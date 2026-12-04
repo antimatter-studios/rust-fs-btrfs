@@ -302,3 +302,35 @@ fn an_extent_running_past_its_group_is_not_given_out() {
     });
     assert!(why.contains("runs past"), "{why}");
 }
+
+/// A tree block no record names is still read through the tree it is in.
+#[test]
+fn a_tree_block_in_use_without_a_record_is_not_given_out() {
+    const ROOT_ITEM: u8 = 132;
+    const UUID_TREE: u64 = 9;
+    let (image, mut fs) = volume("refused-lost-tree-record");
+    // Without a free-space tree nothing but the trees says it is in use.
+    damage(
+        &mut fs,
+        vec![(
+            objectid::ROOT_TREE,
+            ItemEdit::Delete(key(objectid::FREE_SPACE_TREE, ROOT_ITEM, 0)),
+        )],
+    );
+    let uuid = fs.tree_root(UUID_TREE).unwrap();
+    let before = fs.read_tree_block(uuid).unwrap().bytes().to_vec();
+    damage(
+        &mut fs,
+        vec![(
+            objectid::EXTENT_TREE,
+            ItemEdit::Delete(key(uuid, key_type::METADATA_ITEM, 0)),
+        )],
+    );
+    let root = fs.root_inode().unwrap().ino;
+    let why = refused(&image, &mut fs, "create", |fs| {
+        fs.create(root, b"new", 0o644, 0, 0)
+    });
+    assert!(why.contains("in use"), "{why}");
+    let fs = Filesystem::mount_rw(Arc::new(FileDevice::open_rw(image.path()).unwrap())).unwrap();
+    assert_eq!(fs.read_tree_block(uuid).unwrap().bytes(), before);
+}

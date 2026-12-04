@@ -2101,6 +2101,7 @@ impl Filesystem {
             let groups: BTreeSet<u64> = self.block_group_deltas(&plan, data)?.into_keys().collect();
             seed.extend(self.block_group_item_leaves(&groups)?.into_values());
             if seed.len() == before {
+                self.refuse_blocks_in_use(&plan)?;
                 return Ok(plan);
             }
         }
@@ -2110,6 +2111,26 @@ impl Filesystem {
              moves keeps dirtying extent tree leaves that were not already in it. \
              Breaking that needs reservations rather than another iteration"
         )))
+    }
+
+    /// Refuse a plan that gives out a block a tree still reads.
+    ///
+    /// On a volume whose extent tree has lost a tree block's record, the
+    /// block looks free, and the next change would be written over it.
+    fn refuse_blocks_in_use(&self, plan: &Plan) -> Result<()> {
+        let places = self.placements()?;
+        let nodesize = u64::from(self.sb.nodesize);
+        for new in plan.allocated() {
+            let near = new.saturating_sub(nodesize - 1)..new.saturating_add(nodesize);
+            if let Some((used, place)) = places.range(near).next() {
+                return Err(Error::UnsupportedFeature(format!(
+                    "the extent tree calls the block at {new} free, and the block at {used} is \
+                     in use in tree {}",
+                    place.owner
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The leaves `plan` fills past one block, each with the blocks its
