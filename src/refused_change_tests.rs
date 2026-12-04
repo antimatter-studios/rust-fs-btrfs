@@ -6,7 +6,7 @@
 
 use crate::chunk::{key_type, objectid, DiskKey};
 use crate::fs::{file_extent as fe, EXTENT_DATA_KEY};
-use crate::inode::{offsets as io, INODE_ITEM_KEY, INODE_NODATASUM};
+use crate::inode::{offsets as io, INODE_ITEM_KEY, INODE_NODATACOW, INODE_NODATASUM};
 use crate::leaf_edit::OwnedItem;
 use crate::superblock::le64;
 use crate::transaction::{DataWrite, ItemEdit};
@@ -333,4 +333,65 @@ fn a_tree_block_in_use_without_a_record_is_not_given_out() {
     assert!(why.contains("in use"), "{why}");
     let fs = Filesystem::mount_rw(Arc::new(FileDevice::open_rw(image.path()).unwrap())).unwrap();
     assert_eq!(fs.read_tree_block(uuid).unwrap().bytes(), before);
+}
+
+/// Put `item` as the file's first extent item, with nothing else changed.
+fn set_extent(fs: &mut Filesystem, ino: u64, item: Vec<u8>) {
+    damage(
+        fs,
+        vec![(objectid::FS_TREE, put(key(ino, EXTENT_DATA_KEY, 0), item))],
+    );
+}
+
+/// An item that names another file's extent is never written where it lies.
+#[test]
+fn an_extent_of_another_file_is_never_written_in_place() {
+    let (image, mut fs) = volume("refused-other-owner");
+    let kept = file(&mut fs, "kept", 0x41, 65_536);
+    let other = file(&mut fs, "other", 0x42, 65_536);
+    let theirs = extent_item(&fs, kept);
+    set_extent(&mut fs, other, theirs.clone());
+    let mut prealloc = theirs;
+    prealloc[fe::TYPE] = crate::fs::EXTENT_PREALLOC;
+
+    set_flags(&mut fs, other, INODE_NODATASUM | INODE_NODATACOW);
+    assert!(!fs.can_write_in_place(other).unwrap());
+    let nodatacow = refused(&image, &mut fs, "nodatacow write", |fs| {
+        fs.write(other, 0, &[0x5a; 8192])
+    });
+    set_flags(&mut fs, other, INODE_NODATASUM);
+    set_extent(&mut fs, other, prealloc);
+    let whole = refused(&image, &mut fs, "write over preallocation", |fs| {
+        fs.write(other, 0, &[0x5a; 65_536])
+    });
+    let part = refused(&image, &mut fs, "punch of part of a sector", |fs| {
+        fs.punch_hole(other, 10, 100)
+    });
+    for why in [nodatacow, whole, part] {
+        assert!(why.contains("another"), "{why}");
+    }
+    assert_eq!(fs.read_file(kept).unwrap(), vec![0x41; 65_536]);
+}
+
+/// The check knows the file's own extents, however many items name them.
+#[test]
+fn a_files_own_extents_are_still_written_in_place() {
+    let (_image, mut fs) = volume("refused-own-extents");
+    let ino = file(&mut fs, "own", 0x41, 65_536);
+    set_flags(&mut fs, ino, INODE_NODATASUM | INODE_NODATACOW);
+    assert!(fs.can_write_in_place(ino).unwrap());
+    fs.write(ino, 4096, &[0x5a; 8192]).unwrap();
+    let mut want = vec![0x41; 65_536];
+    want[4096..12_288].fill(0x5a);
+    assert_eq!(fs.read_file(ino).unwrap(), want);
+
+    let pre = file(&mut fs, "pre", 0, 0);
+    fs.fallocate(pre, 0, 65_536, false).unwrap();
+    fs.write(pre, 8192, &[0x42; 4096]).unwrap();
+    let mut want = vec![0; 65_536];
+    want[8192..12_288].fill(0x42);
+    assert_eq!(fs.read_file(pre).unwrap(), want);
+    fs.punch_hole(pre, 100, 10).unwrap();
+    assert_eq!(fs.read_file(pre).unwrap(), want);
+    assert_eq!(le64(&extent_item(&fs, pre), fe::NUM_BYTES), 4096);
 }

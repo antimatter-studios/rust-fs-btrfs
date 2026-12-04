@@ -2464,7 +2464,7 @@ impl Filesystem {
     /// The kernel files a reference whose hash key is taken at the next
     /// free key offset, so the probe walks up from the hash and matches
     /// each item by its root, inode and offset (#608). A gap ends it.
-    fn keyed_data_ref_leaf(
+    pub(crate) fn keyed_data_ref_leaf(
         &self,
         old: u64,
         tree: u64,

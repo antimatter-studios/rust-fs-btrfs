@@ -1385,6 +1385,8 @@ impl Filesystem {
                  reference may read is not implemented"
             )));
         }
+        let ref_offset = key.offset.wrapping_sub(le64(item, fe::OFFSET));
+        self.refuse_other_owner(ino, key.offset, ref_offset, extent_start, refs)?;
         Ok((extent_start, at, extent_len))
     }
 

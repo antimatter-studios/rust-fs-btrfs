@@ -518,6 +518,7 @@ impl Filesystem {
                  zeroing part of a sector another reference may read is not written yet"
             )));
         }
+        self.refuse_other_owner(ino, k.offset, k.offset.wrapping_sub(within), bytenr, refs)?;
         let mut item = d.clone();
         item[fe::GENERATION..fe::GENERATION + 8].copy_from_slice(&generation.to_le_bytes());
         item[fe::TYPE] = EXTENT_REGULAR;
