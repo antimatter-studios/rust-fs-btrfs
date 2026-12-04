@@ -5,7 +5,7 @@
 //! each damaged one by editing one record of it.
 
 use crate::chunk::{key_type, objectid, DiskKey};
-use crate::fs::{file_extent as fe, EXTENT_DATA_KEY};
+use crate::fs::{file_extent as fe, EXTENT_DATA_KEY, EXTENT_REGULAR};
 use crate::inode::{offsets as io, INODE_ITEM_KEY, INODE_NODATACOW, INODE_NODATASUM};
 use crate::leaf_edit::OwnedItem;
 use crate::superblock::le64;
@@ -14,6 +14,8 @@ use crate::{mkfs, Filesystem, Result};
 use fs_btrfs_test_support::{assert_image_unchanged, scratch_image, snapshot_image, ScratchImage};
 use fs_core::FileDevice;
 use std::sync::Arc;
+
+const SECTOR: u64 = 4096;
 
 fn volume(tag: &str) -> (ScratchImage, Filesystem) {
     let image = scratch_image(tag, 128 << 20).unwrap();
@@ -394,4 +396,49 @@ fn a_files_own_extents_are_still_written_in_place() {
     fs.punch_hole(pre, 100, 10).unwrap();
     assert_eq!(fs.read_file(pre).unwrap(), want);
     assert_eq!(le64(&extent_item(&fs, pre), fe::NUM_BYTES), 4096);
+}
+
+/// An extent recorded over another, or over a tree block, is never written
+/// where it lies.
+#[test]
+fn an_extent_recorded_over_another_is_never_written_in_place() {
+    for over in ["a file", "a tree block"] {
+        let (image, mut fs) = volume("refused-overlap");
+        let kept = file(&mut fs, "kept", 0x41, 65_536);
+        let other = file(&mut fs, "other", 0x42, 4096);
+        let own = bytenr(&fs, other);
+        let at = if over == "a file" {
+            bytenr(&fs, kept) + 8192
+        } else {
+            fs.tree_root(9).unwrap()
+        };
+        let body = {
+            let reader = fs.pool_reader();
+            let root = fs.tree_root(objectid::EXTENT_TREE).unwrap();
+            let record = key(own, key_type::EXTENT_ITEM, SECTOR);
+            reader.tree().search(root, &record).unwrap().unwrap().data
+        };
+        let mut item = extent_item(&fs, other);
+        item[fe::DISK_BYTENR..fe::DISK_BYTENR + 8].copy_from_slice(&at.to_le_bytes());
+        set_flags(&mut fs, other, INODE_NODATASUM | INODE_NODATACOW);
+        damage(
+            &mut fs,
+            vec![
+                (
+                    objectid::FS_TREE,
+                    put(key(other, EXTENT_DATA_KEY, 0), item.clone()),
+                ),
+                (
+                    objectid::EXTENT_TREE,
+                    put(key(at, key_type::EXTENT_ITEM, SECTOR), body),
+                ),
+            ],
+        );
+        assert_eq!(item[fe::TYPE], EXTENT_REGULAR);
+        assert!(!fs.can_write_in_place(other).unwrap(), "{over}");
+        refused(&image, &mut fs, over, |fs| {
+            fs.write(other, 0, &[0x5a; 4096])
+        });
+        assert_eq!(fs.read_file(kept).unwrap(), vec![0x41; 65_536], "{over}");
+    }
 }

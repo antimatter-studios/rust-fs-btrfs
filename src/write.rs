@@ -367,7 +367,101 @@ impl Filesystem {
                  tree, so writing it where it lies could change what that reads"
             )));
         }
-        Ok(())
+        let len = self.extent_item(bytenr)?.1;
+        self.refuse_overlapped(ino, bytenr, len)
+    }
+
+    /// Refuse the extent `[at, at + len)` of `ino` unless it lies inside one
+    /// data block group and no other record of the extent tree shares a byte
+    /// with it. Only the records around it are read.
+    fn refuse_overlapped(&self, ino: u64, at: u64, len: u64) -> Result<()> {
+        use crate::chunk::key_type::{EXTENT_ITEM, METADATA_ITEM};
+        let refused = |why: String| {
+            Err(Error::UnsupportedFeature(format!(
+                "inode {ino}: the extent at {at} of {len} bytes {why}, so writing it where it \
+                 lies could change what that holds"
+            )))
+        };
+        let end = at.saturating_add(len);
+        let Some(group) = self.block_groups()?.into_iter().find(|g| {
+            g.flags & crate::chunk::block_group::DATA != 0 && g.contains(at) && end <= g.end()
+        }) else {
+            return refused("is not inside a data block group".into());
+        };
+        let nodesize = u64::from(self.sb.nodesize);
+        let root = self.extent_tree_root()?;
+        let reader = self.pool_reader();
+        let tree = reader.tree();
+        // The records that start inside it.
+        let from = DiskKey {
+            objectid: at,
+            key_type: 0,
+            offset: 0,
+        };
+        let mut other = None;
+        tree.for_each_from(root, &from, &mut |k: &DiskKey, _: &[u8]| {
+            if k.objectid >= end {
+                return Ok(false);
+            }
+            if matches!(k.key_type, EXTENT_ITEM | METADATA_ITEM)
+                && (k.objectid, k.key_type, k.offset) != (at, EXTENT_ITEM, len)
+            {
+                other = Some(k.objectid);
+            }
+            Ok(other.is_none())
+        })?;
+        // And the nearest one that starts before it, in its group.
+        let order = |k: &DiskKey| (k.objectid, k.key_type, k.offset);
+        let mut target = DiskKey {
+            objectid: at.saturating_sub(1),
+            key_type: METADATA_ITEM,
+            offset: u64::MAX,
+        };
+        while other.is_none() && target.objectid >= group.start {
+            let leaf = tree.descend(root, &target)?;
+            let Some(before) = leaf
+                .body
+                .items()
+                .unwrap_or(&[])
+                .iter()
+                .map(|i| i.key)
+                .filter(|k| order(k) <= order(&target))
+                .max_by_key(order)
+            else {
+                break;
+            };
+            let before_len = match before.key_type {
+                EXTENT_ITEM => before.offset,
+                METADATA_ITEM => nodesize,
+                // A reference or a group's item: the record it belongs to,
+                // if it has one, sorts just before it.
+                _ => {
+                    if target.objectid == 0 {
+                        break;
+                    }
+                    target = if before.objectid == target.objectid {
+                        DiskKey {
+                            objectid: target.objectid.saturating_sub(1),
+                            ..target
+                        }
+                    } else {
+                        DiskKey {
+                            objectid: before.objectid,
+                            ..target
+                        }
+                    };
+                    continue;
+                }
+            };
+            if before.objectid.saturating_add(before_len) > at {
+                other = Some(before.objectid);
+            }
+            break;
+        }
+        match other {
+            Some(other) => refused(format!("shares bytes with the one recorded at {other}")),
+            None => Ok(()),
+        }
     }
 
     /// The id of the subvolume this handle reads, by its root's address.
