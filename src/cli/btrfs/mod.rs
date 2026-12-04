@@ -9,6 +9,7 @@
 
 pub mod atomic;
 pub mod device;
+pub mod errors;
 pub mod fs;
 pub mod fsck;
 pub mod import;
