@@ -374,6 +374,21 @@ lifecycle:
     - '[ ! -x ../fs-linux-test-harness/scripts/vm.sh ] || ../fs-linux-test-harness/scripts/vm.sh reap'
 
 tasks:
+  prove:
+    desc: Run the Linux CI tiers in order and report every result with its log
+    # tests/scripts/test-prove-covers-ci.sh checks the list against ci.yml.
+    cmds:
+      - >-
+        bash scripts/prove.sh
+        --not-covered "*-gate: GitHub runner selection"
+        --not-covered "changes: GitHub event classification"
+        --not-covered "ci-ok: GitHub job aggregation"
+        --not-covered "unit soak: opt-in timing stress run"
+        --not-covered "test-arm64: native arm64 coverage requires an arm64 Linux host"
+        --not-covered "cli packaging: Linux x86_64 release tarball layout"
+        lint test:scripts test:unit tools test:hole-prealloc fixtures test
+        test:images test:kernel-new test:staged-cli check:semver
+
   siblings:
     desc: Check out the sibling repos this crate builds and tests against, at their pinned refs
     # init + fetch-by-ref rather than clone: a pin may be a bare commit,
@@ -786,6 +801,17 @@ tasks:
       - test-disks/build-fixtures.sh --check
       - 'scripts/disk-watch.sh kernel ../rust-fs-core/scripts/tier.sh test:kernel kernel 5735 391000 -- scripts/test.sh --locked --profile test $(scripts/test-targets.sh kernel) --show-output'
 
+  test:hole-prealloc:
+    desc: Check writes from holes into preallocation against the kernel
+    # Match the focused hole-prealloc CI job, including its budget and floor.
+    cmds:
+      - |
+        set -e
+        ../rust-fs-core/scripts/tier.sh hole-prealloc hole-prealloc 400 30000 -- \
+          scripts/test.sh --locked --profile test --test main \
+          suite::cow_write_oracle::a_write_within_size_from_a_hole_into_preallocation -- --show-output
+        bash ../rust-fs-core/scripts/test-floor.sh --refuse-ignored hole-prealloc 5
+
   test:kernel-new:
     desc: 'The suites that need a 6.7 or later kernel (tests/kernel_new/), on the Debian 13 guest; Linux hosts only'
     # A second harness config boots the Debian 13 guest (kernel 6.12); the
@@ -921,6 +947,12 @@ tasks:
       - 'PATH="$(scripts/cli-install.sh --print-bin-dir):$PATH" "{{.CHORE_EXE}}" test:cli'
       # THE LAST LINE: one number across the tiers, and where the detail is.
       - scripts/test-verdict.sh unit oracle kernel suite cli
+
+  test:staged-cli:
+    desc: Build and test the command-line tools from this checkout
+    cmds:
+      - task: cli:install
+      - 'PATH="$(scripts/cli-install.sh --print-bin-dir):$PATH" "{{.CHORE_EXE}}" test:cli'
 
   cli:install:
     desc: 'Build the command-line tools (release, --features cli) and stage them in tmp/cli/bin under every name'
