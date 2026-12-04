@@ -704,3 +704,380 @@ fn explicit_holes_and_inline_data_are_refused_without_writing_or_match_the_kerne
     );
     refused_without_writing(&image, "/inline", "inline data", &[0, KEEP, PUNCH]);
 }
+
+/// Ranges that take part of a sector, or start and end in holes (#815). Each
+/// recipe makes its file and, where the extent is shared, the file `r` before
+/// its name that reads it too.
+const PARTIAL_CASES: [Case; 18] = [
+    // Whether the kernel leaves a hole's sectors alone was only ever read from
+    // its source (#735): these are the ranges that were in doubt.
+    case(
+        "from inside a hole's sector to inside the next",
+        "sparse",
+        PUNCH,
+        10 * K,
+        4 * K,
+    ),
+    case(
+        "from late in a hole's sector to early in the next",
+        "sparse",
+        PUNCH,
+        12 * K - 1,
+        2,
+    ),
+    case(
+        "a sector's length, off sectors, at a hole's end",
+        "sparse",
+        PUNCH,
+        26 * K,
+        4 * K,
+    ),
+    case(
+        "inside one sector of a hole",
+        "sparse",
+        PUNCH,
+        12 * K + 100,
+        200,
+    ),
+    case(
+        "off sectors over several of a hole",
+        "sparse",
+        PUNCH,
+        9 * K,
+        18 * K,
+    ),
+    case(
+        "off sectors in a trailing hole",
+        "tail_hole",
+        PUNCH,
+        10 * K,
+        4 * K,
+    ),
+    case(
+        "to inside a partial last sector in a hole",
+        "tail_hole",
+        PUNCH,
+        58 * K,
+        3 * K,
+    ),
+    case(
+        "off sectors in a file that is all hole",
+        "all_hole",
+        PUNCH,
+        10 * K,
+        4 * K,
+    ),
+    case(
+        "from hole to hole, over data",
+        "middle",
+        PUNCH,
+        10 * K,
+        25 * K,
+    ),
+    // Nodatacow files: holes, space not written yet, and whole sectors of
+    // data another file reads.
+    case(
+        "from hole to hole of a nodatacow file",
+        "nocow_middle",
+        PUNCH,
+        10 * K,
+        25 * K,
+    ),
+    case(
+        "off sectors in a nodatacow file's hole",
+        "nocow_middle",
+        PUNCH,
+        10 * K,
+        4 * K,
+    ),
+    case(
+        "off sectors, a nodatacow file's preallocation",
+        "nocow_prealloc",
+        PUNCH,
+        K,
+        8 * K,
+    ),
+    case(
+        "past a nodatacow file's partial preallocated last sector",
+        "nocow_prealloc_tail",
+        0,
+        0,
+        64 * K,
+    ),
+    case(
+        "whole sectors of shared nodatacow data",
+        "nocow_shared",
+        PUNCH,
+        16 * K,
+        16 * K,
+    ),
+    // Shared extents.
+    case("off sectors of shared data", "shared", PUNCH, K, 8 * K),
+    case(
+        "inside one sector of shared data",
+        "shared",
+        PUNCH,
+        100,
+        200,
+    ),
+    case(
+        "past the partial last sector of shared data",
+        "shared_tail",
+        0,
+        0,
+        64 * K,
+    ),
+    case(
+        "whole sectors of shared preallocated space",
+        "shared_prealloc",
+        PUNCH,
+        16 * K,
+        16 * K,
+    ),
+];
+
+const PARTIAL_RECIPES: &str = "cd \"$MNT\"\n\
+     head -c 65536 /dev/urandom > source\n\
+     sync\n\
+     put() { dd if=source of=\"$1\" bs=4096 skip=\"$2\" seek=\"$3\" count=\"$4\" conv=notrunc status=none; sync; }\n\
+     nocow() { : > \"$1\"; chattr +C \"$1\"; }\n\
+     reader() { cp --reflink=always \"$1\" \"r$1\"; sync; }\n\
+     nocow_reader() { nocow \"r$1\"; reader \"$1\"; }\n\
+     sparse() { put \"$1\" 0 0 2; put \"$1\" 8 8 2; }\n\
+     tail_hole() { put \"$1\" 0 0 2; truncate -s 62000 \"$1\"; sync; }\n\
+     all_hole() { truncate -s 65536 \"$1\"; sync; }\n\
+     middle() { put \"$1\" 4 4 4; truncate -s 65536 \"$1\"; sync; }\n\
+     nocow_middle() { nocow \"$1\"; middle \"$1\"; }\n\
+     nocow_data() { nocow \"$1\"; put \"$1\" 0 0 16; }\n\
+     nocow_prealloc() { nocow \"$1\"; fallocate -l 65536 \"$1\"; sync; }\n\
+     nocow_prealloc_tail() { nocow \"$1\"; fallocate -l 6144 \"$1\"; sync; }\n\
+     nocow_tail() { nocow \"$1\"; dd if=source of=\"$1\" bs=5000 count=1 status=none; sync; }\n\
+     nocow_shared() { nocow_data \"$1\"; nocow_reader \"$1\"; }\n\
+     nocow_prealloc_shared() { nocow_prealloc \"$1\"; nocow_reader \"$1\"; }\n\
+     shared() { put \"$1\" 0 0 16; reader \"$1\"; }\n\
+     shared_tail() { dd if=source of=\"$1\" bs=5000 count=1 status=none; sync; reader \"$1\"; }\n\
+     shared_prealloc() { fallocate -l 65536 \"$1\"; sync; reader \"$1\"; }\n\
+     shared_prealloc_tail() { fallocate -l 6144 \"$1\"; sync; reader \"$1\"; }\n";
+
+/// The references the extent tree records for the top level's inode `ino`, each
+/// its offset and count.
+fn top_references(extents: &str, ino: u64) -> Vec<(u64, u64)> {
+    let roots = ["5", "FS_TREE"].map(|r| format!("extent data backref root {r} objectid {ino} "));
+    let mut found: Vec<(u64, u64)> = extents
+        .lines()
+        .filter(|line| roots.iter().any(|r| line.contains(r)))
+        .map(|line| (word_after(line, "offset"), word_after(line, "count")))
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// The kernel's own command for a change.
+fn kernel_command(mode: u32, offset: u64, len: u64, name: &str) -> String {
+    let flags = if mode & FS_BTRFS_FALLOC_PUNCH_HOLE != 0 {
+        "-p"
+    } else if mode & KEEP != 0 {
+        "-n"
+    } else {
+        ""
+    };
+    format!("fallocate {flags} -o {offset} -l {len} {name}\n")
+}
+
+/// Each case leaves the twin the kernel changed: the same items, references
+/// and bytes. A file that shares the extent keeps its own bytes and items.
+/// Every difference is collected, so one does not hide the rest.
+#[test]
+fn partial_sectors_and_holes_leave_what_the_kernel_leaves_and_keep_other_readers() {
+    let scratch = Scratch::new("fallocate-partial");
+    let image = scratch.image();
+    let mut script = String::from(PARTIAL_RECIPES);
+    let mut names = Vec::new();
+    let mut readers = Vec::new();
+    for (n, k) in PARTIAL_CASES.iter().enumerate() {
+        for twin in ["a", "k"] {
+            script.push_str(&format!("{} {twin}{n}\n", k.recipe));
+            names.push(format!("{twin}{n}"));
+            if k.recipe.contains("shared") {
+                readers.push(format!("r{twin}{n}"));
+            }
+        }
+    }
+    script.push_str("sync\n");
+    guest_kernel_write_ok(&image, "the twins and their readers", &script);
+    let readers_before = kernel_reads(&image, &readers);
+    let tree_before = dump_tree(Path::new(&image), "5");
+
+    let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+    assert!(!fs.is_null(), "mount_rw: {}", last_error());
+    for (n, k) in PARTIAL_CASES.iter().enumerate() {
+        assert_eq!(
+            fallocate(fs, &format!("/a{n}"), k.mode, k.offset, k.len),
+            0,
+            "case {n}, {}: {}",
+            k.what,
+            last_error()
+        );
+    }
+    unsafe { fs_btrfs_umount(fs) };
+    digests_clean(&image, "after the ABI's changes");
+    assert_eq!(
+        kernel_reads(&image, &readers),
+        readers_before,
+        "the ABI's changes moved another reader's bytes"
+    );
+
+    let mut kernel = String::from("cd \"$MNT\"\n");
+    for (n, k) in PARTIAL_CASES.iter().enumerate() {
+        kernel.push_str(&kernel_command(k.mode, k.offset, k.len, &format!("k{n}")));
+    }
+    kernel.push_str("sync\n");
+    guest_kernel_write_ok(&image, "the kernel's own fallocate", &kernel);
+    digests_clean(&image, "after the kernel's own fallocate");
+    assert_eq!(kernel_reads(&image, &readers), readers_before);
+
+    let seen = kernel_reads(&image, &names);
+    let tree = dump_tree(Path::new(&image), "5");
+    let extents = dump_tree(Path::new(&image), "extent");
+    let mut different = Vec::new();
+    for (n, k) in PARTIAL_CASES.iter().enumerate() {
+        let (ours, twin) = (&seen[n * 2], &seen[n * 2 + 1]);
+        if ours.2 != twin.2 {
+            different.push(format!("case {n}, {}: the bytes differ", k.what));
+        }
+        let (ours_is, kernel_is) = (shape(&tree, ours.1), shape(&tree, twin.1));
+        if ours_is != kernel_is {
+            different.push(format!(
+                "case {n}, {}:\n  ours   {ours_is:#?}\n  kernel {kernel_is:#?}",
+                k.what
+            ));
+        }
+        let references = [ours.1, twin.1].map(|ino| top_references(&extents, ino));
+        if references[0] != references[1] {
+            different.push(format!(
+                "case {n}, {}: references (ours, kernel) {references:?}",
+                k.what
+            ));
+        }
+    }
+    for (name, ino, _) in &readers_before {
+        if shape(&tree_before, *ino) != shape(&tree, *ino) {
+            different.push(format!("/{name}, which shares an extent, has other items"));
+        }
+    }
+    assert!(different.is_empty(), "{}", different.join("\n"));
+
+    names.extend(readers);
+    guest_kernel_write_ok(
+        &image,
+        "the kernel deletes the files",
+        &format!("cd \"$MNT\"\nrm {}\nsync", names.join(" ")),
+    );
+    assert_btrfs_check_clean(Path::new(&image), "after the kernel deleted the files");
+}
+
+/// Two places in one file read one preallocated extent (#815). Both references
+/// are the file's own, and the sector is shared all the same.
+#[test]
+fn part_of_a_preallocated_sector_one_file_reads_twice_is_what_the_kernel_leaves() {
+    let scratch = Scratch::new("fallocate-alias");
+    let image = scratch.image();
+    guest_kernel_write_ok(
+        &image,
+        "two preallocated files",
+        "cd \"$MNT\"\nfallocate -l 65536 a\nfallocate -l 65536 k\nsync",
+    );
+    let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+    assert!(!fs.is_null(), "mount_rw: {}", last_error());
+    for path in ["/a", "/k"] {
+        let cloned = unsafe {
+            fs_btrfs_clone_range(fs, c(path).as_ptr(), 0, c(path).as_ptr(), 64 * K, 64 * K)
+        };
+        assert_eq!(cloned, 0, "clone within {path}: {}", last_error());
+    }
+    assert_eq!(fallocate(fs, "/a", PUNCH, K, 8 * K), 0, "{}", last_error());
+    unsafe { fs_btrfs_umount(fs) };
+    digests_clean(&image, "after the ABI's punch of an extent read twice");
+    guest_kernel_write_ok(
+        &image,
+        "the kernel's own punch",
+        &format!("cd \"$MNT\"\n{}sync", kernel_command(PUNCH, K, 8 * K, "k")),
+    );
+    digests_clean(&image, "after the kernel's punch of an extent read twice");
+    let seen = kernel_reads(&image, &["a".to_string(), "k".to_string()]);
+    assert_eq!(
+        seen[0].2, seen[1].2,
+        "the kernel reads the twins differently"
+    );
+    let tree = dump_tree(Path::new(&image), "5");
+    let extents = dump_tree(Path::new(&image), "extent");
+    assert_eq!(
+        (shape(&tree, seen[0].1), top_references(&extents, seen[0].1)),
+        (shape(&tree, seen[1].1), top_references(&extents, seen[1].1)),
+        "a punch of an extent one file reads twice is not what the kernel left"
+    );
+}
+
+/// What stays refused: part of a sector of a nodatacow file's data, and of
+/// preallocated space another reference may read, whichever change needs it.
+/// The image is the same bytes afterwards.
+#[test]
+fn partial_sectors_still_refused_write_nothing() {
+    let scratch = Scratch::new("fallocate-partial-refused");
+    let image = scratch.image();
+    let recipes = [
+        "nocow_data",
+        "nocow_shared",
+        "shared_prealloc",
+        "nocow_prealloc_shared",
+        "nocow_tail",
+        "shared_prealloc_tail",
+    ];
+    let mut script = String::from(PARTIAL_RECIPES);
+    for recipe in recipes {
+        script.push_str(&format!("{recipe} {recipe}\n"));
+    }
+    // A snapshot taken after these two shares their extents.
+    script.push_str(
+        "nocow_data snap_nocow\nfallocate -l 65536 snap_prealloc\nsync\n\
+         btrfs subvolume snapshot -r \"$MNT\" \"$MNT/snap\" >/dev/null\nsync\n",
+    );
+    guest_kernel_write_ok(&image, "files to refuse", &script);
+    let before = sha256_file(&image).unwrap();
+    let (nocow, shared) = ("nodatacow", "another reference may read");
+    let punches = [
+        (PUNCH, K, 8 * K),
+        (PUNCH, 100, 200),
+        (PUNCH, 4 * K, 4 * K + 1),
+    ];
+    let grow = [(0, 0, 64 * K), (KEEP, 0, 64 * K)];
+    for (name, why, changes) in [
+        ("nocow_data", nocow, &punches[..]),
+        ("nocow_shared", nocow, &punches),
+        ("rnocow_shared", nocow, &punches),
+        ("snap_nocow", nocow, &punches),
+        ("shared_prealloc", shared, &punches),
+        ("rshared_prealloc", shared, &punches),
+        ("nocow_prealloc_shared", shared, &punches),
+        ("snap_prealloc", shared, &punches),
+        ("nocow_tail", nocow, &grow),
+        ("shared_prealloc_tail", shared, &grow),
+    ] {
+        for &(mode, offset, len) in changes {
+            let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+            assert!(!fs.is_null(), "mount_rw: {}", last_error());
+            let code = fallocate(fs, &format!("/{name}"), mode, offset, len);
+            let (errno, said) = (fs_btrfs_last_errno(), last_error());
+            unsafe { fs_btrfs_umount(fs) };
+            let what = format!("{name}, mode {mode:#x}, {len} bytes at {offset}");
+            assert_eq!((code, errno), (-1, ENOTSUP), "{what}: {said}");
+            assert!(said.contains(why), "{what}: {said:?} does not say {why:?}");
+        }
+        assert_eq!(
+            before,
+            sha256_file(&image).unwrap(),
+            "{name}: a refusal wrote to the image"
+        );
+    }
+    digests_clean(&image, "after everything was refused");
+}

@@ -53,8 +53,9 @@
 //! - a regular extent lying past the file's size in a range being preallocated,
 //!   which the kernel replaces;
 //! - zeroing part of a sector of a regular extent in a `nodatacow` file, which
-//!   the kernel writes in place, and of a preallocated extent another
-//!   reference may read, which the kernel copies;
+//!   the kernel writes in place, and of a preallocated extent another file or
+//!   a snapshot may read, which the kernel copies: a punch off sectors, and a
+//!   preallocation past a partial last sector, which zeroes the rest of it;
 //! - encrypted or otherwise encoded extents;
 //! - splitting an extent whose references are kept as items of their own;
 //! - space no data block group holds in one piece: allocating a block group,

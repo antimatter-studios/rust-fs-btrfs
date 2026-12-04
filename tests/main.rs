@@ -114,6 +114,7 @@ mod suite {
     mod extref_namespace_kernel;
     mod fallocate_edges_kernel;
     mod fallocate_kernel;
+    mod fallocate_partial_sector;
     mod fixture_magic_validation;
     mod fixtures_present;
     mod format_support_matrix;
