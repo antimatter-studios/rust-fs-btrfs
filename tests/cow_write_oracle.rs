@@ -4388,10 +4388,12 @@ fn write_within_size_from_a_hole_into_preallocation(features: &str) {
     const SIZE: usize = 200000;
     const AT: usize = 40960;
     const LEN: usize = 40960;
+    const PREALLOC_START: usize = 65536;
+    const PREALLOC_LEN: usize = 65536;
     let script = format!(
         "for name in {OURS} {CONTROL}; do\n\
          truncate -s {SIZE} \"$MNT/$name\"\n\
-         fallocate -n -o 65536 -l 65536 \"$MNT/$name\"\n\
+         fallocate -n -o {PREALLOC_START} -l {PREALLOC_LEN} \"$MNT/$name\"\n\
          done\n\
          sync\n\
          head -c {LEN} /dev/zero | tr '\\000' W | \
@@ -4436,6 +4438,26 @@ fn write_within_size_from_a_hole_into_preallocation(features: &str) {
     assert_eq!(
         ours_items, control_items,
         "{features}: extent items differ from the kernel's after a write from a hole into preallocation"
+    );
+    // The logical item can start at the right byte even if it points to
+    // the wrong window of the unwritten extent. Check the on-disk window too.
+    let suffix_at = (AT + LEN) as u64;
+    let suffix_window = |ino| {
+        extent_windows(&image, ino)
+            .into_iter()
+            .find(|(offset, _, _, _, _)| *offset == suffix_at)
+            .unwrap_or_else(|| panic!("{features}: inode {ino} has no suffix at {suffix_at}"))
+    };
+    let control_suffix = suffix_window(control);
+    assert_eq!(
+        control_suffix.3,
+        suffix_at - PREALLOC_START as u64,
+        "{features}: the kernel suffix must start inside the original extent"
+    );
+    assert_eq!(
+        suffix_window(ours),
+        control_suffix,
+        "{features}: the suffix's backing extent window differs from the kernel's"
     );
     for &(offset, _, hole) in &ours_items {
         if !hole {
