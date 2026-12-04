@@ -162,7 +162,7 @@ fn dirty_log_salvage_reports_a_separate_mount_refusal() {
     let scratch = Scratch(PathBuf::from(temp_path!("dirty-log-metadump")));
     std::fs::create_dir_all(&scratch.0).unwrap();
     let image = scratch.0.join("image.img");
-    copy_sparse(fixture("dirtylog/btrfs-dirty-log.img"), &image).unwrap();
+    copy_fixture_image(fixture("dirtylog/btrfs-dirty-log.img"), &image).unwrap();
     let file = OpenOptions::new()
         .read(true)
         .write(true)
