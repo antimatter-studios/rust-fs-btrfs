@@ -78,6 +78,7 @@ Linux kernel in the guest.
 | Feature | State | Since | Tracking | Checked by |
 |---|---|---|---|---|
 | Overwrite in place, `nodatacow` files | Supported | 0.5.0 | | `write_oracle.rs` |
+| New data in a `nodatacow` file: growing it, filling a hole or preallocation | Supported | | #900 | `write.rs` unit tests |
 | Overwrite in place on a `-d dup` volume, both copies | Supported | 0.7.0 | | `dup_data_writes.rs` |
 | Whole transactions: tree edits, splits, relocation, commit order, backup roots | Supported | 0.6.0; backup roots 0.7.0 (#78) | | `transaction_oracle.rs`, `split_oracle.rs`, `commit_order.rs`, `backup_ring.rs` |
 | Free-space tree and block-group `used` kept in step | Supported | 0.6.0; `used` 0.8.0 | | `free_space_oracle.rs`, `block_group_used.rs`, `free_space_straddle.rs` |
