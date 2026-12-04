@@ -61,6 +61,7 @@ mod suite {
     mod cli_resize_kernel;
     mod cli_stat_kernel;
     mod cli_subvolume;
+    mod cli_write_atomic;
     mod cli_write_kernel;
     mod cli_xattr;
     mod cli_xattr_kernel;
