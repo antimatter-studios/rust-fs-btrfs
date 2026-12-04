@@ -1,0 +1,215 @@
+//! A change that is refused leaves the volume byte for byte as it was, and
+//! no change harms another file.
+//!
+//! No fixture, no VM: each image is made by this crate's own `mkfs`, and
+//! each damaged one by editing one record of it.
+
+use crate::chunk::{objectid, DiskKey};
+use crate::inode::{offsets as io, INODE_ITEM_KEY, INODE_NODATASUM};
+use crate::leaf_edit::OwnedItem;
+use crate::transaction::{DataWrite, ItemEdit};
+use crate::{mkfs, Filesystem, Result};
+use fs_btrfs_test_support::{assert_image_unchanged, scratch_image, snapshot_image, ScratchImage};
+use fs_core::FileDevice;
+use std::sync::Arc;
+
+fn volume(tag: &str) -> (ScratchImage, Filesystem) {
+    let image = scratch_image(tag, 128 << 20).unwrap();
+    let dev = Arc::new(FileDevice::open_rw(image.path()).unwrap());
+    mkfs::format(dev.as_ref(), &mkfs::Options::default()).unwrap();
+    let fs = Filesystem::mount_rw(dev).unwrap();
+    (image, fs)
+}
+
+fn key(objectid: u64, key_type: u8, offset: u64) -> DiskKey {
+    DiskKey {
+        objectid,
+        key_type,
+        offset,
+    }
+}
+
+fn put(key: DiskKey, data: Vec<u8>) -> ItemEdit {
+    ItemEdit::Put(OwnedItem { key, data })
+}
+
+/// Edit items of any trees, as a damaged volume would hold them.
+fn damage(fs: &mut Filesystem, edits: Vec<(u64, ItemEdit)>) {
+    let generation = fs.next_generation().unwrap();
+    let write = DataWrite {
+        root: objectid::FS_TREE,
+        tree_edits: edits,
+        ..Default::default()
+    };
+    fs.commit_write(write, generation).unwrap();
+}
+
+/// A file without checksums holding `len` bytes of `byte`.
+fn file(fs: &mut Filesystem, name: &str, byte: u8, len: usize) -> u64 {
+    let root = fs.root_inode().unwrap().ino;
+    let ino = fs.create(root, name.as_bytes(), 0o644, 0, 0).unwrap();
+    set_flags(fs, ino, INODE_NODATASUM);
+    if len > 0 {
+        fs.write(ino, 0, &vec![byte; len]).unwrap();
+    }
+    ino
+}
+
+fn set_flags(fs: &mut Filesystem, ino: u64, flags: u64) {
+    let mut raw = fs.raw_inode(ino).unwrap();
+    raw[io::FLAGS..io::FLAGS + 8].copy_from_slice(&flags.to_le_bytes());
+    damage(
+        fs,
+        vec![(objectid::FS_TREE, put(key(ino, INODE_ITEM_KEY, 0), raw))],
+    );
+}
+
+fn metadata_group(fs: &Filesystem) -> crate::block_group::BlockGroup {
+    fs.block_groups()
+        .unwrap()
+        .into_iter()
+        .find(|g| g.holds_metadata())
+        .unwrap()
+}
+
+/// `change` is refused and no byte of the image moves.
+fn refused<T: std::fmt::Debug>(
+    image: &ScratchImage,
+    fs: &mut Filesystem,
+    what: &str,
+    change: impl FnOnce(&mut Filesystem) -> Result<T>,
+) -> String {
+    let before = snapshot_image(image.path()).unwrap();
+    let error = match change(fs) {
+        Ok(done) => {
+            assert_image_unchanged(image.path(), &before, what);
+            panic!("{what}: was done: {done:?}");
+        }
+        Err(error) => error.to_string(),
+    };
+    assert_image_unchanged(image.path(), &before, what);
+    error
+}
+
+/// With no room for a tree block every change is refused before its first
+/// write.
+#[test]
+fn no_room_for_a_tree_block_leaves_every_byte() {
+    let (image, mut fs) = volume("refused-no-metadata");
+    let root = fs.root_inode().unwrap().ino;
+    let ino = file(&mut fs, "file", 0x41, 65_536);
+    let small = file(&mut fs, "small", 0x43, 5000);
+    let pre = file(&mut fs, "pre", 0, 0);
+    fs.fallocate(pre, 0, 65_536, false).unwrap();
+    let dir = fs.mkdir(root, b"dir", 0o755, 0, 0).unwrap();
+    let sub = fs.create_subvolume(root, b"sub", 0o755, 0, 0).unwrap();
+    let group = metadata_group(&fs);
+    let full = |fs: &mut Filesystem| fs.pinned = vec![(group.start, group.length)];
+    type Change = Box<dyn Fn(&mut Filesystem) -> Result<()>>;
+    let changes: Vec<(&str, Change)> = vec![
+        (
+            "create",
+            Box::new(move |fs| fs.create(root, b"n", 0o644, 0, 0).map(|_| ())),
+        ),
+        (
+            "mkdir",
+            Box::new(move |fs| fs.mkdir(root, b"n", 0o755, 0, 0).map(|_| ())),
+        ),
+        (
+            "symlink",
+            Box::new(move |fs| fs.symlink(root, b"n", b"t", 0, 0).map(|_| ())),
+        ),
+        ("link", Box::new(move |fs| fs.link(ino, dir, b"n"))),
+        (
+            "rename over",
+            Box::new(move |fs| fs.rename(root, b"small", root, b"file")),
+        ),
+        ("unlink", Box::new(move |fs| fs.unlink(root, b"file"))),
+        ("rmdir", Box::new(move |fs| fs.rmdir(root, b"dir"))),
+        (
+            "write",
+            Box::new(move |fs| fs.write(ino, 100, &[1; 9000]).map(|_| ())),
+        ),
+        (
+            "growing write",
+            Box::new(move |fs| fs.write(ino, 90_000, &[1; 9000]).map(|_| ())),
+        ),
+        ("shrink", Box::new(move |fs| fs.truncate(ino, 10))),
+        ("grow", Box::new(move |fs| fs.truncate(small, 100_000))),
+        (
+            "clone",
+            Box::new(move |fs| fs.clone_range(ino, 0, pre, 0, 65_536)),
+        ),
+        (
+            "dedupe",
+            Box::new(move |fs| fs.dedupe_range(pre, 0, pre, 8192, 4096).map(|_| ())),
+        ),
+        (
+            "xattr",
+            Box::new(move |fs| fs.set_xattr(ino, b"user.x", b"v")),
+        ),
+        ("mode", Box::new(move |fs| fs.set_mode(ino, 0o600))),
+        (
+            "subvolume",
+            Box::new(move |fs| fs.create_subvolume(root, b"n", 0o755, 0, 0).map(|_| ())),
+        ),
+        (
+            "snapshot",
+            Box::new(move |fs| fs.create_snapshot(sub, root, b"n", false).map(|_| ())),
+        ),
+        (
+            "subvolume delete",
+            Box::new(move |fs| fs.delete_subvolume(root, b"sub")),
+        ),
+        (
+            "read-only subvolume",
+            Box::new(move |fs| fs.set_subvolume_read_only(sub, true)),
+        ),
+        (
+            "default subvolume",
+            Box::new(move |fs| fs.set_default_subvolume(sub)),
+        ),
+    ];
+    for (what, change) in changes {
+        full(&mut fs);
+        let why = refused(&image, &mut fs, what, |fs| change(fs));
+        assert!(
+            why.contains("no metadata block group has room"),
+            "{what}: {why}"
+        );
+    }
+}
+
+/// A name or an attribute that does not fit, a link past the limit and data
+/// past the free space are refused before the first write.
+#[test]
+fn what_does_not_fit_leaves_every_byte() {
+    let (image, mut fs) = volume("refused-no-fit");
+    let root = fs.root_inode().unwrap().ino;
+    let ino = file(&mut fs, "file", 0x41, 65_536);
+    refused(&image, &mut fs, "data", |fs| {
+        fs.write(ino, 0, &vec![1; 9 << 20])
+    });
+    refused(&image, &mut fs, "preallocation", |fs| {
+        fs.fallocate(ino, 0, 100 << 20, false)
+    });
+    refused(&image, &mut fs, "attribute", |fs| {
+        fs.set_xattr(ino, b"user.x", &[1; 17_000])
+    });
+    refused(&image, &mut fs, "attribute name", |fs| {
+        fs.set_xattr(ino, &[b'a'; 256], b"")
+    });
+    refused(&image, &mut fs, "link target", |fs| {
+        fs.symlink(root, b"l", &[b'a'; 4096], 0, 0)
+    });
+    refused(&image, &mut fs, "name", |fs| {
+        fs.mkdir(root, &[b'a'; 256], 0o755, 0, 0)
+    });
+    let mut raw = fs.raw_inode(ino).unwrap();
+    raw[io::NLINK..io::NLINK + 4].copy_from_slice(&65_535u32.to_le_bytes());
+    damage(
+        &mut fs,
+        vec![(objectid::FS_TREE, put(key(ino, INODE_ITEM_KEY, 0), raw))],
+    );
+    refused(&image, &mut fs, "link count", |fs| fs.link(ino, root, b"l"));
+}

@@ -103,6 +103,8 @@ pub mod log_tree;
 pub mod mkfs;
 pub mod namespace;
 pub mod raid56;
+#[cfg(test)]
+mod refused_change_tests;
 pub mod resize;
 pub mod salvage;
 pub mod scrub;
