@@ -118,3 +118,92 @@ fn damaged_copies_conform() {
         assert!(report.passed(), "{}:\n{report}", image.display());
     }
 }
+
+/// Salvage opens the committed namespace while retaining the dirty-log notice.
+#[test]
+fn salvage_browses_committed_trees_and_reports_unreplayed_log() {
+    use fs_btrfs::layers::LayerError;
+    use fs_core::layers::{FileAPI, VolumeAPI};
+
+    let image = fixture("dirtylog/btrfs-dirty-log.img");
+    assert!(matches!(
+        BtrfsVolume::open(FileDevice::open(&image).unwrap()),
+        Err(LayerError::Btrfs(fs_btrfs::error::Error::DirtyLog))
+    ));
+    let volume = BtrfsVolume::open_for_salvage(FileDevice::open(&image).unwrap()).unwrap();
+    let file = volume.lookup("/durable.txt").expect("committed file");
+    let mut bytes = Vec::new();
+    volume.copy_to(&file, &mut bytes).unwrap();
+    assert_eq!(bytes, b"committed by a sync\n");
+    assert!(volume.lookup("/fsynced.txt").is_err());
+    assert!(volume.support().unwrap().files);
+    assert!(volume
+        .health()
+        .unwrap()
+        .findings
+        .iter()
+        .any(|finding| { finding.detail.contains("unreplayed log tree") }));
+}
+
+/// Ignoring a dirty log must not hide another reason to refuse the namespace.
+#[test]
+fn dirty_log_salvage_reports_a_separate_mount_refusal() {
+    use fs_btrfs::layers::LayerError;
+    use fs_btrfs::super_write::stamp_checksum;
+    use fs_btrfs::superblock::{offsets, super_flags, Superblock, SUPER_INFO_SIZE, SUPER_OFFSETS};
+    use fs_core::layers::{FileAPI, VolumeAPI};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch = Scratch(PathBuf::from(temp_path!("dirty-log-metadump")));
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    let image = scratch.0.join("image.img");
+    copy_fixture_image(fixture("dirtylog/btrfs-dirty-log.img"), &image).unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&image)
+        .unwrap();
+    let size = file.metadata().unwrap().len();
+    for &offset in &SUPER_OFFSETS {
+        if offset + SUPER_INFO_SIZE as u64 > size {
+            continue;
+        }
+        let mut raw = vec![0; SUPER_INFO_SIZE];
+        file.read_exact_at(&mut raw, offset).unwrap();
+        let sb = Superblock::parse_at(&raw, offset).unwrap();
+        let flags = sb.flags | super_flags::METADUMP;
+        raw[offsets::FLAGS..offsets::FLAGS + 8].copy_from_slice(&flags.to_le_bytes());
+        stamp_checksum(&mut raw, sb.csum_type);
+        file.write_all_at(&raw, offset).unwrap();
+    }
+    drop(file);
+    assert!(matches!(
+        BtrfsVolume::open(FileDevice::open(&image).unwrap()),
+        Err(LayerError::Btrfs(fs_btrfs::error::Error::DirtyLog))
+    ));
+    let volume = BtrfsVolume::open_for_salvage(FileDevice::open(&image).unwrap()).unwrap();
+    let support = volume.support().unwrap();
+    assert!(
+        !support.files,
+        "a metadata-only dump cannot expose file data"
+    );
+    assert!(
+        support
+            .unsupported
+            .iter()
+            .any(|reason| reason.contains("metadata-only dump")),
+        "{support:?}"
+    );
+    assert!(volume.root().is_err());
+    assert!(volume
+        .health()
+        .unwrap()
+        .findings
+        .iter()
+        .any(|finding| finding.detail.contains("unreplayed log tree")));
+}
