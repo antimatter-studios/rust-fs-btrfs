@@ -6,7 +6,7 @@
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, fixture, guest_kernel_read_ok, guest_kernel_write_ok,
-    oracle, unique_temp_path,
+    oracle, tree_has_item, unique_temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
 use std::path::{Path, PathBuf};
@@ -43,11 +43,14 @@ fn check_groups(image: &Path) {
     assert_btrfs_check_clean(image, "block group tree write");
     let extent = dump_tree(image, "2");
     assert!(
-        !extent.contains("BLOCK_GROUP_ITEM"),
+        !tree_has_item(&extent, " BLOCK_GROUP_ITEM "),
         "block group items must not enter the extent tree:\n{extent}"
     );
     let groups = dump_tree(image, "11");
-    assert!(groups.contains("BLOCK_GROUP_ITEM"), "tree 11 is empty");
+    assert!(
+        tree_has_item(&groups, " BLOCK_GROUP_ITEM "),
+        "tree 11 is empty"
+    );
 }
 
 #[test]
@@ -157,8 +160,14 @@ fn relocating_an_empty_group_keeps_its_items_in_the_block_group_tree() {
     };
     check_groups(&image);
     let groups = dump_tree(&image, "11");
-    assert!(!groups.contains(&format!("key ({old} BLOCK_GROUP_ITEM ")));
-    assert!(groups.contains(&format!("key ({new} BLOCK_GROUP_ITEM ")));
+    assert!(!tree_has_item(
+        &groups,
+        &format!("key ({old} BLOCK_GROUP_ITEM ")
+    ));
+    assert!(tree_has_item(
+        &groups,
+        &format!("key ({new} BLOCK_GROUP_ITEM ")
+    ));
     let img = image.to_string_lossy();
     guest_kernel_write_ok(
         &img,

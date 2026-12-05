@@ -39,7 +39,7 @@ use fs_btrfs::mkfs;
 use fs_btrfs::subvol::FS_TREE_OBJECTID;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    sha256_hex,
+    sha256_hex, tree_has_item,
 };
 use fs_core::{BlockDevice, FileDevice};
 
@@ -1802,7 +1802,7 @@ fn a_truncate_in_a_snapshot_empties_leaves_the_source_keeps() {
     );
     let dump = dump_tree(&scratch.image, &snap.to_string());
     assert!(
-        !dump.contains(&format!("key ({sparse} EXTENT_DATA ")),
+        !tree_has_item(&dump, &format!("key ({sparse} EXTENT_DATA ")),
         "the snapshot's file still has extents"
     );
 

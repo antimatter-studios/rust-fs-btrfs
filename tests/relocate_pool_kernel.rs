@@ -37,7 +37,7 @@ use fs_btrfs::block_group::BlockGroup;
 use fs_btrfs::chunk::block_group::SYSTEM;
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::{
-    guest_kernel_pool_read, guest_kernel_pool_update, guest_kernel_pool_write,
+    dev_extent_owners, guest_kernel_pool_read, guest_kernel_pool_update, guest_kernel_pool_write,
     guest_kernel_write_ok, oracle, sha256_hex, temp_path,
 };
 use fs_core::{BlockDevice, FileDevice};
@@ -193,8 +193,7 @@ const SHOW: &str = "btrfs filesystem show --raw \"$MNT\" | \
      awk '$1 == \"devid\" {print \"devid\\t\" $2 \"\\t\" $4 \"\\t\" $6}'\n\
      btrfs device usage -b \"$MNT\" | sed 's/^/usage\\t/'\n\
      btrfs inspect-internal dump-tree -t dev \"$(findmnt -n -o SOURCE \"$MNT\")\" | \
-     awk '/DEV_EXTENT/ {gsub(/[()]/, \"\"); dev = $4} /chunk_offset/ \
-     {for (i = 1; i < NF; i++) if ($i == \"chunk_offset\") print \"extent\\t\" dev \"\\t\" $(i + 1)}'\n";
+     sed 's/^/devtree\t/'\n";
 
 /// `devid -> used` from the `devid` lines.
 fn shown_used(text: &str) -> BTreeMap<u64, u64> {
@@ -209,18 +208,14 @@ fn shown_used(text: &str) -> BTreeMap<u64, u64> {
         .collect()
 }
 
-/// `chunk logical -> devids` from the `extent` lines `dump-tree -t dev`
-/// gave.
+/// `chunk logical -> devids` from the `devtree` lines, which are
+/// `dump-tree -t dev`.
 fn extents_by_chunk(text: &str) -> BTreeMap<u64, BTreeSet<u64>> {
-    let mut out: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for line in text.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        if f.len() == 3 && f[0] == "extent" {
-            let n = |s: &str| s.parse::<u64>().unwrap_or_else(|_| panic!("{line}"));
-            out.entry(n(f[2])).or_default().insert(n(f[1]));
-        }
-    }
-    out
+    let dump: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("devtree\t"))
+        .collect();
+    dev_extent_owners(&dump.join("\n"))
 }
 
 /// `devid -> the kinds it has allocated` ("Data", "Metadata", "System"),

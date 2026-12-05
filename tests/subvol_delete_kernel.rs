@@ -25,7 +25,9 @@ use std::sync::Arc;
 
 use fs_btrfs::error::Error;
 use fs_btrfs::fs::Filesystem;
-use fs_btrfs_test_support::{assert_btrfs_check_clean, dump_tree, fixture, guest_kernel_write_ok};
+use fs_btrfs_test_support::{
+    assert_btrfs_check_clean, dump_tree, fixture, guest_kernel_write_ok, tree_has_item,
+};
 use fs_core::{BlockDevice, FileDevice};
 
 /// The id of the subvolume listed at `path`, from this crate's listing.
@@ -98,7 +100,7 @@ fn a_deleted_subvolume_is_one_the_kernel_drops() {
     let dump = dump_tree(&image, "root");
     for id in [rosnap, nested] {
         assert!(
-            dump.contains(&orphan(id)),
+            tree_has_item(&dump, &orphan(id)),
             "no orphan item for subvolume {id} in the root tree:\n{dump}"
         );
     }
@@ -143,11 +145,14 @@ ls -A top | sed 's/^/top /'
     let dump = dump_tree(&image, "root");
     for id in [rosnap, nested] {
         assert!(
-            !dump.contains(&orphan(id)) && !dump.contains(&root_item(id)),
+            !tree_has_item(&dump, &orphan(id)) && !tree_has_item(&dump, &root_item(id)),
             "the cleaner left subvolume {id} in the root tree:\n{dump}"
         );
     }
-    assert!(dump.contains(&root_item(sub)), "sub went too:\n{dump}");
+    assert!(
+        tree_has_item(&dump, &root_item(sub)),
+        "sub went too:\n{dump}"
+    );
 
     let dev = Arc::new(FileDevice::open(&image).expect("open"));
     let fs = Filesystem::mount(dev).expect("mount");

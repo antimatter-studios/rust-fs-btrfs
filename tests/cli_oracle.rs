@@ -145,19 +145,14 @@ fn assert_btrfs_check_refuses(image: &Path, what: &str) {
 
 #[test]
 fn a_tree_block_failing_its_checksum_in_every_copy_is_refused_by_both() {
+    use fs_btrfs_test_support::root_item_bytenr;
+
     let image = scratch_copy("broken-tree-block");
     // The fs tree's root, from the root tree as btrfs-progs prints it:
     // `item N key (FS_TREE ROOT_ITEM 0) ...` then `... bytenr B level L`.
     let roots = dump_tree(&image, "root");
-    let item = roots
-        .find("(FS_TREE ROOT_ITEM 0)")
-        .unwrap_or_else(|| panic!("no FS_TREE ROOT_ITEM in:\n{roots}"));
-    let logical: u64 = roots[item..]
-        .split_whitespace()
-        .skip_while(|w| *w != "bytenr")
-        .nth(1)
-        .and_then(|w| w.parse().ok())
-        .unwrap_or_else(|| panic!("no bytenr after FS_TREE ROOT_ITEM:\n{}", &roots[item..]));
+    let logical = root_item_bytenr(&roots, "FS_TREE")
+        .unwrap_or_else(|| panic!("no FS_TREE ROOT_ITEM with a bytenr in:\n{roots}"));
     // One byte past the header, in every copy: the block no longer
     // matches the checksum in its header.
     use std::os::unix::fs::FileExt;

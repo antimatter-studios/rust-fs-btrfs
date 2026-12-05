@@ -19,7 +19,7 @@
 use fs_btrfs::capi::*;
 use fs_btrfs_test_support::{
     assert_btrfs_check_clean, dump_tree, guest_kernel_read_ok, guest_kernel_write_ok, oracle,
-    temp_path,
+    temp_path, tree_has_item,
 };
 use std::ffi::{CStr, CString};
 use std::path::PathBuf;
@@ -355,7 +355,7 @@ fn the_last_extended_reference_is_unlinked_and_the_kernel_agrees() {
         assert_btrfs_check_clean(&image, "after unlinking the last extended reference");
         let after = dump_tree(&image, "5");
         assert!(
-            !after.contains(&format!("key ({ino} ")),
+            !tree_has_item(&after, &format!("key ({ino} ")),
             "the inode still owns items after its last name was removed"
         );
         assert!(back_refs(&after, ino).is_empty());

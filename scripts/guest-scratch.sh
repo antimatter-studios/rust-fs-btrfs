@@ -37,8 +37,8 @@ cleanup() {
     # leave artifacts outside test.sh's own run directory; release them
     # only after the bind mount has been removed.
     rm -rf -- "$scratch" || result=1
-    # The harness may stop QEMU immediately after this command returns.
-    # Persist the build cache and cleanup before that stop.
+    # The shared guest may stop at any time after this command returns
+    # (`vm:down`, its deadline). Sync the logs and the cleanup first.
     if ! sync; then
         echo "guest-scratch.sh: TEARDOWN FAILED: guest writes could not be synced." >&2
         result=1

@@ -225,7 +225,7 @@ jobs:
             exit 1
           fi
       - name: Shell guard prerequisites
-        # python3-yaml (gate scripts import yaml) and procps (the harness slot scripts call ps): absent on the self-hosted image.
+        # python3-yaml (gate scripts import yaml) and procps (the harness session scripts call ps): absent on the self-hosted image.
         run: bash scripts/ci-ensure-build-packages.sh ripgrep python3-yaml procps
       - name: chore lint
         run: chore lint

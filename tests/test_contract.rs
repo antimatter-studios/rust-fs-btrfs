@@ -66,6 +66,95 @@ fn a_node_pointer_is_not_the_first_item_in_its_leaf() {
     );
 }
 
+/// The same shape, for the readers that take a root item's address, a shared
+/// tree block and a device extent's owner: each leaf here begins with the item
+/// under test (#811).
+#[test]
+fn a_reader_of_a_first_item_in_its_leaf_passes_over_the_node_pointer() {
+    let roots = "node 30408704 level 1 items 2\n\
+        \tkey (EXTENT_TREE ROOT_ITEM 0) block 30425088 gen 7\n\
+        \tkey (FS_TREE ROOT_ITEM 0) block 30441472 gen 7\n\
+        leaf 30425088 items 1 free space 15800 generation 7 owner ROOT_TREE\n\
+        \titem 0 key (EXTENT_TREE ROOT_ITEM 0) itemoff 15844 itemsize 439\n\
+        \t\tgeneration 7 root_dirid 0 bytenr 30457856 byte_limit 0 bytes_used 16384\n\
+        leaf 30441472 items 1 free space 15800 generation 7 owner ROOT_TREE\n\
+        \titem 0 key (FS_TREE ROOT_ITEM 0) itemoff 15844 itemsize 439\n\
+        \t\tgeneration 7 root_dirid 256 bytenr 30474240 byte_limit 0 bytes_used 16384\n";
+    assert_eq!(
+        fs_btrfs_test_support::root_item_bytenr(roots, "FS_TREE"),
+        Some(30474240)
+    );
+    assert_eq!(
+        fs_btrfs_test_support::root_item_bytenr(roots, "CSUM_TREE"),
+        None
+    );
+
+    let extents = "node 30490624 level 1 items 1\n\
+        \tkey (30408704 METADATA_ITEM 0) block 30507008 gen 7\n\
+        leaf 30507008 items 1 free space 16200 generation 7 owner EXTENT_TREE\n\
+        \titem 0 key (30408704 METADATA_ITEM 0) itemoff 16241 itemsize 42\n\
+        \t\trefs 2 gen 7 flags TREE_BLOCK\n";
+    assert_eq!(
+        fs_btrfs_test_support::shared_metadata_block(extents),
+        Some(30408704)
+    );
+
+    let devices = "node 30523392 level 1 items 1\n\
+        \tkey (1 DEV_EXTENT 13631488) block 30539776 gen 7\n\
+        leaf 30539776 items 1 free space 16200 generation 7 owner DEV_TREE\n\
+        \titem 0 key (1 DEV_EXTENT 13631488) itemoff 16235 itemsize 48\n\
+        \t\tdev extent chunk_tree 3\n\
+        \t\tchunk_objectid 256 chunk_offset 22020096 length 8388608\n";
+    let owners =
+        std::collections::BTreeMap::from([(22020096, std::collections::BTreeSet::from([1]))]);
+    assert_eq!(fs_btrfs_test_support::dev_extent_owners(devices), owners);
+}
+
+#[test]
+fn tree_key_presence_requires_a_leaf_item() {
+    use fs_btrfs_test_support::tree_has_item;
+
+    let cases = [
+        ("259 EXTENT_DATA 4096", "key (259 EXTENT_DATA 4096)"),
+        ("259 EXTENT_DATA 4096", "key (259 EXTENT_DATA "),
+        (
+            "FIRST_CHUNK_TREE CHUNK_ITEM 22020096",
+            " CHUNK_ITEM 22020096)",
+        ),
+        ("13631488 BLOCK_GROUP_ITEM 8388608", " BLOCK_GROUP_ITEM "),
+        (
+            "13631488 BLOCK_GROUP_ITEM 8388608",
+            "key (13631488 BLOCK_GROUP_ITEM ",
+        ),
+        ("1 DEV_EXTENT 13631488", " DEV_EXTENT 13631488)"),
+        ("259 INODE_ITEM 0", "key (259 "),
+        ("ORPHAN ORPHAN_ITEM 257", "ORPHAN ORPHAN_ITEM 257)"),
+        ("257 ROOT_ITEM 0", "(257 ROOT_ITEM "),
+        ("13631488 FREE_SPACE_BITMAP 8388608", " FREE_SPACE_BITMAP "),
+        ("FREE_SPACE UNTYPED 22020096", "key (FREE_SPACE UNTYPED "),
+    ];
+    let mut false_positives = Vec::new();
+    for (key, query) in cases {
+        let node = format!("node 30408704 level 1 items 1\n\tkey ({key}) block 30425088 gen 7\n");
+        if tree_has_item(&node, query) {
+            false_positives.push(query);
+        }
+
+        let with_leaf = format!(
+            "{node}leaf 30425088 items 1 free space 15800 generation 7 owner 5\n\
+             \titem 0 key ({key}) itemoff 15844 itemsize 439\n"
+        );
+        assert!(
+            tree_has_item(&with_leaf, query),
+            "missing leaf item for {query:?}"
+        );
+    }
+    assert!(
+        false_positives.is_empty(),
+        "node pointers matched {false_positives:?}"
+    );
+}
+
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
