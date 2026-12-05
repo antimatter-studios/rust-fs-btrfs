@@ -54,7 +54,8 @@ for path in workflows.glob("*.yml"):
         continue
     for job in read(path)["jobs"].values():
         consumers.extend(box_steps(job.get("steps", [])))
-assert len(consumers) == 8
+# Six restores since the duplicate guest suite and its two went away.
+assert len(consumers) == 6, len(consumers)
 for step in consumers:
     assert step["uses"].startswith("actions/cache/restore@"), step
     assert step["with"]["key"] == "${{ steps.vm-host.outputs.box-cache-key }}", step
