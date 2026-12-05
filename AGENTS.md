@@ -308,7 +308,8 @@ rust-fs-core's `docs/features-fragments.md`.
 ## Running tests
 
 ```sh
-chore test         # everything CI runs
+chore prove        # Linux CI tiers in order, with a verdict and log per task
+chore test         # the main suite
 chore testunit     # no fixtures, no tools
 chore fixtures     # build the kernel-made images
 chore testoracle   # against btrfs-progs
@@ -319,6 +320,11 @@ chore staticlib    # what the app links
 chore cli:install  # the command-line tools, staged in tmp/cli/bin
 chore test:cli     # those tools as installed, first on PATH
 ```
+
+`chore prove` runs every task the Linux CI jobs run, one after another, and ends
+with a verdict naming each task and its log. Its runner `scripts/prove.sh` is ported
+from rust-fs-core #524 (the pinned core lacks it), and
+`tests/scripts/test-prove-covers-ci.sh` fails when a Linux CI command has no task in it.
 
 CI runs `unit`, `fixtures`, `test`, `test-arm64`, `test-kernel-new`, `cli`,
 aggregated by `ci-ok`. `chore test:vm` (the whole suite inside

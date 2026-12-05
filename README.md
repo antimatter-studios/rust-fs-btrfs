@@ -272,6 +272,17 @@ chore test       # the whole gate, exactly as CI runs it
 On macOS `chore test` notices the host is not Linux and runs `chore test:vm`
 instead — the same sources, compiled and run inside the guest.
 
+On Linux, `chore prove` runs the CI tiers in order, continues after failures,
+and reports each task's verdict and log under `tmp/logs/`. The runner,
+`scripts/prove.sh`, is ported from rust-fs-core #524 because the pinned core
+revision does not ship it yet.
+
+The runner-selection jobs (`*-gate`), `changes` and `ci-ok` handle GitHub
+scheduling and aggregation. The unit timing soak is opt-in in CI, and the
+`cli` job's x86_64 release tarball check is CI-only. The `test-arm64` tiers
+run locally on the host architecture, so native arm64 results require arm64
+Linux.
+
 ### The tiers
 
 `chore test` is the whole thing; each tier can be run on its own while working:
