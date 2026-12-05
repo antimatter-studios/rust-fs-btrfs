@@ -116,13 +116,26 @@ plain-unlink-fsync-dir plain-unlink-fsync-file"
 count() { grep -c "key ([^ ]* $1 " "$2" || true; }
 
 kernel="$(uname -r)"
+# btrfs-progs formats with features older kernels lack (block-group-tree needs
+# 6.1, so 5.10 refuses the mount). Turn off each default the running kernel does
+# not list in /sys/fs/btrfs/features; a kernel that has them all gets -O extref.
+modprobe btrfs 2>/dev/null || true
+features=extref
+for f in block-group-tree raid-stripe-tree squota free-space-tree no-holes; do
+    [ -e "/sys/fs/btrfs/features/$(echo "$f" | tr - _)" ] || features="$features,^$f"
+done
+echo "mkfs features for $kernel: $features"
 summary="$OUT/summary.tsv"
 printf 'kernel\tshape\tlog_root\tDIR_ITEM\tDIR_INDEX\tDIR_LOG_ITEM\tDIR_LOG_INDEX\tINODE_REF\tINODE_EXTREF\tINODE_ITEM\n' > "$summary"
 for shape in $SHAPES; do
     img="$WORK/$shape.img" copy="$WORK/$shape-copy.img" dump="$OUT/$shape.logdump"
     truncate -s 256M "$img"
-    "$MKFS" -f -O extref "$img" >/dev/null
-    mount -o loop,commit=300 "$img" "$MNT"
+    "$MKFS" -f -O "$features" "$img" >/dev/null
+    if ! mount -o loop,commit=300 "$img" "$MNT"; then
+        echo "mount of $shape failed on $kernel; dmesg:" >&2
+        dmesg | tail -n 30 >&2
+        exit 1
+    fi
     prepare "$shape"
     sync
     change "$shape"
