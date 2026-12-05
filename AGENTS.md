@@ -321,8 +321,8 @@ chore test:cli     # those tools as installed, first on PATH
 ```
 
 CI runs `unit`, `fixtures`, `test`, `test-arm64`, `test-kernel-new`, `cli`,
-aggregated by `ci-ok`. `suite-in-vm` (`chore test:vm`, the whole suite inside
-the guest) runs weekly and on demand in `guest-suite.yml`, not on pull requests. `chore test:kernel-new`
+aggregated by `ci-ok`. `chore test:vm` (the whole suite inside
+the guest) is not run in CI, because every test in it already runs there. `chore test:kernel-new`
 runs `tests/kernel_new/` on the Debian 13 guest, on a Linux host only;
 `chore test` does not include it.
 

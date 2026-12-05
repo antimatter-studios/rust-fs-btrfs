@@ -15,7 +15,6 @@ workflows, helper = Path(sys.argv[1]), sys.argv[2]
 affected = {
     "ci.yml": ("changes", "unit", "hole-prealloc", "fixtures", "test",
                "test-arm64", "test-kernel-new", "cli", "semver", "ci-ok"),
-    "guest-suite.yml": ("fixtures", "suite-in-vm"),
     "dirtylog-fixtures.yml": ("dirtylog",),
     "fuzz.yml": ("fuzz",),
     "release.yml": ("test", "publish"),
