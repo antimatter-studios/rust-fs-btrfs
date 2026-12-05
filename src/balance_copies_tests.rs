@@ -819,3 +819,65 @@ fn a_copy_that_becomes_unreadable_during_the_move_is_named() {
         }
     }
 }
+
+/// A member of a RAID10, RAID5 or RAID6 pool is removed: its data group
+/// moves into a new one of the same profile over the members left, whose
+/// files read back the same once those members are mounted alone (#816).
+#[test]
+fn removing_a_member_of_a_striped_or_parity_pool_moves_its_group() {
+    for (profile, members_left) in [
+        (ChunkProfile::Raid10, 4),
+        (ChunkProfile::Raid5, 2),
+        (ChunkProfile::Raid5, 3),
+        (ChunkProfile::Raid6, 3),
+    ] {
+        let context = format!("{} over {members_left} members", profile.name());
+        let (pool, mut fs) = Pool::new(profile, members_left);
+        let data = content(5 * 64 * 1024 + 3 * SECTOR);
+        let ino = fs.create(TOP, b"striped", 0o100644, 0, 0).unwrap();
+        assert_eq!(fs.write(ino, 0, &data).unwrap(), data.len());
+        let (was, _) = extent_of(&fs, ino);
+        let leaving = pool.leaving();
+        let old = fs.chunk_map().chunk_for(was).unwrap().clone();
+        assert!(
+            old.stripes.iter().any(|s| s.devid == leaving),
+            "{context}: the group has no stripe on the member leaving"
+        );
+        fs.remove_device(leaving)
+            .unwrap_or_else(|e| panic!("{context}: {e}"));
+        drop(fs);
+
+        let left: Vec<Arc<dyn BlockDevice>> = pool.images[..members_left]
+            .iter()
+            .map(|image| open(image, None) as Arc<dyn BlockDevice>)
+            .collect();
+        let fs = Filesystem::mount_pool_rw(left).unwrap_or_else(|e| panic!("{context}: {e}"));
+        assert_eq!(
+            fs.superblock().num_devices,
+            members_left as u64,
+            "{context}"
+        );
+        let (now, _) = extent_of(&fs, ino);
+        let chunk = fs.chunk_map().chunk_for(now).unwrap();
+        assert_eq!(chunk.profile().unwrap(), profile, "{context}");
+        assert!(
+            chunk.length >= old.length,
+            "{context}: the new group is smaller"
+        );
+        let devices: std::collections::BTreeSet<u64> =
+            chunk.stripes.iter().map(|s| s.devid).collect();
+        assert!(
+            !devices.contains(&leaving),
+            "{context}: a stripe is on the removed member"
+        );
+        let mut read = vec![0u8; data.len()];
+        fs.read_data_verified(now, &mut read, true)
+            .unwrap_or_else(|e| panic!("{context}: {e}"));
+        assert!(read == data, "{context}: the file reads back differently");
+        for mirror in 0..chunk.num_mirrors() {
+            let mut copy = vec![0u8; data.len()];
+            fs.read_mirror_unverified(now, mirror, &mut copy).unwrap();
+            assert!(copy == data, "{context}: copy {mirror} differs");
+        }
+    }
+}
