@@ -91,7 +91,7 @@ export FLTH_STATE_DIR="$sandbox/state"
 export FLTH_WATCHDOG=off
 unset FLTH_SHARED_ROOT FLTH_CONFIG FLTH_RUN_ID FLTH_GUEST FS_BTRFS_TEST_TMPDIR
 unset FLTH_SHARED_CPUS FLTH_SHARED_DISK
-export FLTH_SHARED_MEMORY=4G
+export FLTH_SHARED_MEMORY=1664M  # as CI sizes it, inside the harness's CI QEMU budget
 # shellcheck source=../script-support/host-memory.sh
 source "$REPO/tests/script-support/host-memory.sh"
 give_host_memory "$sandbox" 65536
