@@ -181,6 +181,21 @@ pub fn guest_quote(argument: &str) -> String {
     format!("'{}'", argument.replace('\'', r"'\''"))
 }
 
+/// How many times a tool whose mount check lost the race below is run.
+const MOUNT_CHECK_ATTEMPTS: usize = 5;
+
+/// Whether a btrfs-progs tool failed only because its mount check lost a race
+/// with another test (every test shares one binary and one guest, #857): to learn
+/// whether an image file is mounted, `mkfs.btrfs` and `btrfs check` ask every
+/// loop device in the guest which file it holds, and a loop device another test
+/// detaches in that moment answers ENXIO. The tool stops before it reads or
+/// writes the image, so running it again is safe and is not a retry of
+/// anything it did.
+fn lost_mount_check_race(stderr: &[u8]) -> bool {
+    let stderr = String::from_utf8_lossy(stderr);
+    stderr.contains("cannot check mount status") && stderr.contains("No such device or address")
+}
+
 /// A tool invocation, built and then run in the guest.
 ///
 /// ```ignore
@@ -312,27 +327,38 @@ impl Oracle {
     /// Run it, and return what the tool did.
     #[track_caller]
     pub fn output(self) -> Output {
+        self.collect(Run::streams)
+    }
+
+    /// Keep a head and tail when the caller uses tool output as diagnostics.
+    #[track_caller]
+    pub(crate) fn output_excerpt(self) -> Output {
+        self.collect(|run, tool| run.streams_with(tool, read_excerpt))
+    }
+
+    #[track_caller]
+    fn collect(self, streams: impl Fn(&Run, &str) -> (Vec<u8>, Vec<u8>)) -> Output {
         session();
         for argument in self.args.iter().filter_map(Arg::as_path) {
             self.check_path(argument);
         }
 
-        let run = Run::new();
-        let out = guest_shell(&self.script(&run)).unwrap_or_else(|error| {
-            panic!("cannot run the oracle tool in the guest: {error}");
-        });
-        let Some(code) = run.code() else {
-            panic!(
-                "the oracle tool `{}` could not be run in the fs-linux-test-harness VM \
-                 (the harness exited {:?}).\n`chore vm:status` shows the VM; \
-                 `chore vm:up` boots it.\n{}{}",
-                self.tool,
-                out.status.code(),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
+        let mut attempt = 1;
+        let (code, stdout, stderr) = loop {
+            let (code, stdout, stderr) = self.run_once(&streams);
+            if attempt < MOUNT_CHECK_ATTEMPTS && code != 0 && lost_mount_check_race(&stderr) {
+                crate::evidence(&format!(
+                    "[oracle vm] {}: the mount check met a loop device another test was \
+                     detaching; attempt {} of {MOUNT_CHECK_ATTEMPTS}",
+                    self.tool,
+                    attempt + 1
+                ));
+                std::thread::sleep(std::time::Duration::from_millis(250 * attempt as u64));
+                attempt += 1;
+                continue;
+            }
+            break (code, stdout, stderr);
         };
-        let (stdout, stderr) = run.streams(&self.tool);
         assert!(
             code != 127,
             "the oracle tool `{}` is not installed in the harness VM. \
@@ -360,6 +386,31 @@ impl Oracle {
             stdout,
             stderr,
         }
+    }
+
+    /// One run of the tool in the guest: its exit status and its streams.
+    #[track_caller]
+    fn run_once(
+        &self,
+        streams: &impl Fn(&Run, &str) -> (Vec<u8>, Vec<u8>),
+    ) -> (i32, Vec<u8>, Vec<u8>) {
+        let run = Run::new();
+        let out = guest_shell(&self.script(&run)).unwrap_or_else(|error| {
+            panic!("cannot run the oracle tool in the guest: {error}");
+        });
+        let Some(code) = run.code() else {
+            panic!(
+                "the oracle tool `{}` could not be run in the fs-linux-test-harness VM \
+                 (the harness exited {:?}).\n`chore vm:status` shows the VM; \
+                 `chore vm:up` boots it.\n{}{}",
+                self.tool,
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let (stdout, stderr) = streams(&run, &self.tool);
+        (code, stdout, stderr)
     }
 
     /// The shell the guest runs: the tool, its arguments unchanged, with
@@ -470,11 +521,17 @@ impl Run {
     /// Reading it as empty would look the same as a tool that printed
     /// nothing (#762).
     pub fn streams(&self, tool: &str) -> (Vec<u8>, Vec<u8>) {
-        let read = |path: &PathBuf| {
-            // Oracle::output returns std::process::Output, and dump_tree's
-            // callers need its complete text. These files are tool streams,
-            // never disk images; dump-tree may print more than 16 MiB.
-            let bytes = std::fs::read(path).unwrap_or_else(|error| {
+        // dump_tree consumers need all its output, which can exceed 16 MiB.
+        self.streams_with(tool, |path| std::fs::read(path))
+    }
+
+    fn streams_with(
+        &self,
+        tool: &str,
+        read_file: impl Fn(&Path) -> io::Result<Vec<u8>>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let read = |path: &Path| {
+            let bytes = read_file(path).unwrap_or_else(|error| {
                 panic!(
                     "`{tool}` finished in the fs-linux-test-harness VM, but its captured \
                      output {} could not be read: {error}. `chore vm:status` shows the VM.",
@@ -497,6 +554,25 @@ impl Run {
     }
 }
 
+/// Keep the start and end of oracle diagnostics.
+pub(crate) fn read_excerpt(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const EDGE: u64 = 32 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    if len <= 2 * EDGE {
+        file.take(2 * EDGE).read_to_end(&mut bytes)?;
+    } else {
+        (&mut file).take(EDGE).read_to_end(&mut bytes)?;
+        bytes.extend_from_slice(b"\n[oracle output truncated]\n");
+        file.seek(SeekFrom::Start(len - EDGE))?;
+        file.take(EDGE).read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
 /// The encoding the guest's `base64 -d` reads, spelled out here rather
 /// than pulled in as a dependency of the test support crate.
 #[doc(hidden)]
@@ -517,4 +593,24 @@ pub fn guest_base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod mount_check_race_tests {
+    use super::lost_mount_check_race;
+
+    #[test]
+    fn only_a_mount_check_that_met_a_detaching_loop_device_is_run_again() {
+        assert!(lost_mount_check_race(
+            b"ERROR: cannot check mount status of /repo/tmp/x/import.img: No such device or address\n"
+        ));
+        // The image itself mounted, or another error: the tool's own answer.
+        assert!(!lost_mount_check_race(
+            b"ERROR: /repo/tmp/x/import.img is mounted\n"
+        ));
+        assert!(!lost_mount_check_race(
+            b"ERROR: cannot check mount status of /repo/x.img: Permission denied\n"
+        ));
+        assert!(!lost_mount_check_race(b""));
+    }
 }
