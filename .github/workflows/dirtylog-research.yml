@@ -1,0 +1,109 @@
+name: Dirty-log research
+
+# RESEARCH, NOT A GATE (#817). Boots a pinned harness guest, runs
+# test-disks/research/dirtylog-research.sh there, and keeps each shape's log
+# tree dump and a summary of the keys it holds. It asserts nothing about the
+# log; it fails only when the run itself does.
+#
+# Debian 11 (kernel 5.10) is the guest that matters: a kernel before 5.17 is
+# the expected producer of DIR_ITEM keys in a log (docs/log-replay.md).
+# Debian 13 (6.12) runs beside it, which docs/log-replay.md says no dirty-log
+# research has covered yet.
+on:
+  pull_request:
+    paths:
+      - test-disks/research/dirtylog-research.sh
+      - scripts/vm-setup-research.sh
+      - fs-linux-test-harness.debian-11.toml
+      - .github/workflows/dirtylog-research.yml
+  workflow_dispatch:
+    inputs:
+      harness_ref:
+        description: fs-linux-test-harness ref with the guest (empty = the research pin below)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CHORE_VERSION: "0.11.0"
+  FLTH_SHARED_MEMORY: 1664M
+  FLTH_SHARED_CPUS: "4"
+  # The Debian 11 guest is fs-linux-test-harness#361 (head 5625e8c), not yet
+  # in a release. Replace this with LINUX_HARNESS_REF once a release has it.
+  RESEARCH_HARNESS_REF: 5625e8cd600597d6c7485f3b8dc2574d750ab6c0
+
+jobs:
+  research-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  research:
+    name: dirty-log research (${{ matrix.guest }})
+    needs: research-gate
+    runs-on: ${{ needs.research-gate.outputs.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        guest: [debian-11, debian-13]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FLTH_CONFIG: ${{ github.workspace }}/fs-linux-test-harness.${{ matrix.guest }}.toml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-build-packages.sh
+      - name: Install chore
+        run: scripts/ci-install-chore.sh
+      - name: chore siblings
+        run: chore siblings
+      - name: The harness with the research guest
+        env:
+          REF: ${{ inputs.harness_ref || env.RESEARCH_HARNESS_REF }}
+        run: |
+          git -C ../fs-linux-test-harness fetch --quiet origin "$REF"
+          git -C ../fs-linux-test-harness checkout --quiet --detach FETCH_HEAD
+          git -C ../fs-linux-test-harness log --oneline -1
+      - name: Upstream virtiofsd 1.14.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: Run the research in the guest
+        run: |
+          . ../fs-linux-test-harness/scripts/vm-session.sh
+          VM=../fs-linux-test-harness/scripts/vm.sh
+          share="$("$VM" share)"
+          mkdir -p "$share/research"
+          find "$share/research" -mindepth 1 -delete
+          "$VM" run "bash /repo/test-disks/research/dirtylog-research.sh /share/research"
+          mkdir -p research-out
+          cp -R "$share/research/." research-out/
+          {
+            echo "### ${{ matrix.guest }}"
+            echo '```'
+            column -t -s $'\t' research-out/summary.tsv
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the dumps
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dirtylog-research-${{ matrix.guest }}
+          path: research-out/
+          if-no-files-found: warn

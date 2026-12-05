@@ -74,6 +74,12 @@ So the search for a producer is bounded as follows.
 - A kernel older than 5.17 is the expected producer. The harness pins no such
   guest, and none has been run here.
 
+`test-disks/research/dirtylog-research.sh` is the research recipe for this
+search. It runs unlink and `fsync` shapes on files with extended references and
+dumps each log tree. `.github/workflows/dirtylog-research.yml` runs it on the
+Debian 11 guest (kernel 5.10) and the Debian 13 guest, and keeps the dumps and
+a per-shape count of the keys that matter here.
+
 Replay therefore keeps refusing a hashed range. Supporting it needs a fixture
 made by such a kernel, whose recipe fails unless the native `dump-tree` shows a
 `DIR_LOG_ITEM` key, and a replay compared with the kernel's on a second copy.
