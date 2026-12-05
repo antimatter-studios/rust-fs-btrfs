@@ -172,7 +172,12 @@ fn guest_script(image: &str, script: &str, mount: Mount, run: &Run, clear_log: b
         r#"set -euo pipefail
 mkdir -p {dir}
 IMG={image}
-work="$(mktemp -d /var/tmp/fs-btrfs-kernel.XXXXXX)"
+{guest_work}
+if [ "{local_scratch}" = 1 ]; then
+    work="$(mktemp -d /var/tmp/fs-btrfs-kernel.XXXXXX)"
+else
+    work="$(guest_work fs-btrfs-kernel {mode} "$IMG")"
+fi
 mnt="$work/mnt"
 backing="$work/image"
 loop=""
@@ -243,6 +248,8 @@ loop="$(losetup --find --show {losetup} "$backing")"
 mount -t btrfs -o {options} "$loop" "$mnt"
 MNT="$mnt" IMG="$IMG" bash -euo pipefail -c {script} > {stdout} 2> {stderr} || status=$?"#,
         clear = clear,
+        guest_work = GUEST_WORK,
+        mode = if mount == Mount::ReadOnly { "ro" } else { "rw" },
         local_scratch = u8::from(local_scratch),
         dir = guest_quote(&run.dir.to_string_lossy()),
         image = guest_quote(image),
@@ -348,6 +355,42 @@ pub struct KernelProbe {
     /// mount, and nothing from any other.
     pub complaints: Vec<String>,
 }
+
+/// THE COPIES LIVE IN THE GUEST'S RAM WHEN THEY FIT, and on its disk when
+/// they do not. The guest's disk is a qcow2 overlay on the host, so every
+/// copy a mount makes there, and everything the kernel writes through the
+/// loop device, is written to the host's drive and thrown away seconds
+/// later: about 750 mounts in a kernel tier. The guest's memory is already
+/// the host's (a memfd the size of the guest), so a copy in `/dev/shm`
+/// costs the host no write and no extra memory.
+///
+/// `guest_work <name> <ro|rw> <file>...` prints a new private directory for
+/// copies of those files. It is on `/dev/shm` only when that is tmpfs, has
+/// room, and the guest keeps 512 MiB available after the copies have grown
+/// to their worst case: their allocated bytes for a read-only loop, which
+/// cannot write, and their whole length for a writable one, which the
+/// kernel may fill. 64 MiB more covers the loop's own cache. Otherwise it
+/// is on `/var/tmp`, as it always was. The bytes, the loop device and the
+/// mount are the same in both places; only where the copy sits differs.
+const GUEST_WORK: &str = r#"guest_work() {
+    local name="$1" mode="$2" need=$((64 << 20)) file avail room
+    shift 2
+    for file in "$@"; do
+        if [ "$mode" = ro ]; then
+            need=$((need + $(stat -Lc '%b * %B' -- "$file")))
+        else
+            need=$((need + $(stat -Lc %s -- "$file")))
+        fi
+    done
+    avail=$(awk '$1 == "MemAvailable:" {print $2 * 1024}' /proc/meminfo)
+    room=$(df -B1 --output=avail /dev/shm 2>/dev/null | tail -n 1 || true)
+    if [ "$(stat -f -c %T /dev/shm 2>/dev/null || true)" = tmpfs ] &&
+        [ $((avail - need)) -ge $((512 << 20)) ] && [ $((${room:-0})) -ge "$need" ]; then
+        mktemp -d "/dev/shm/$name.XXXXXX"
+    else
+        mktemp -d "/var/tmp/$name.XXXXXX"
+    fi
+}"#;
 
 /// One guest mount at a time, across every helper in this module.
 ///
@@ -562,7 +605,8 @@ base={base}
 res={results}
 SCRIPT={script}
 mkdir -p "$res"
-work="$(mktemp -d /var/tmp/fs-btrfs-variants.XXXXXX)"
+{guest_work}
+work="$(guest_work fs-btrfs-variants rw "$base")"
 mnt="$work/mnt"
 mkdir -p "$mnt"
 loop=""
@@ -618,6 +662,7 @@ variant() {{
 {calls}btrfs device scan --forget >/dev/null 2>&1 || true
 echo done > "$res/finished""#,
         base = guest_quote(&base.to_string_lossy()),
+        guest_work = GUEST_WORK,
         results = guest_quote(&results.to_string_lossy()),
         script = guest_quote(script),
     );
@@ -785,7 +830,8 @@ fn pool_run(images: &[&str], script: &str, writable: bool, keep: bool) -> PoolRe
     let guest = format!(
         r#"set -euo pipefail
 mkdir -p {dir}
-work="$(mktemp -d /var/tmp/fs-btrfs-pool.XXXXXX)"
+{guest_work}
+work="$(guest_work fs-btrfs-pool {mode} {members})"
 mnt="$work/mnt"
 mkdir -p "$mnt"
 loops=()
@@ -814,6 +860,8 @@ umount "$mnt"
 {copy_back}
 printf %s "$status" > {status}"#,
         dir = guest_quote(&run.dir.to_string_lossy()),
+        guest_work = GUEST_WORK,
+        mode = if writable { "rw" } else { "ro" },
         members = members.join(" "),
         script = guest_quote(script),
         stdout = guest_quote(&run.stdout.to_string_lossy()),

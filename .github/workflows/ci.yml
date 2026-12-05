@@ -483,6 +483,12 @@ jobs:
       # Every job has 4 GiB, guest included (#855): sampled from here on.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
+      # WHAT EACH STEP WRITES (#848). The runner gate counts one figure for the
+      # whole job; the marks below split it, the tiers mark themselves through
+      # scripts/disk-watch.sh, and the last step prints them all with the most
+      # the work volume held.
+      - name: Measure what the job writes
+        run: scripts/job-writes.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-build-packages.sh
@@ -523,8 +529,12 @@ jobs:
         with:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: Written by the setup
+        run: scripts/job-writes.sh mark setup
       - name: chore tools
-        run: chore tools
+        run: |
+          chore tools
+          scripts/job-writes.sh mark tools
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -534,6 +544,8 @@ jobs:
           cd test-disks
           test -s ../fixtures.sha256
           sha256sum --check --strict --quiet ../fixtures.sha256
+          cd ..
+          scripts/job-writes.sh mark fixtures
       # THE EVIDENCE, NOT THE CLAIM. The runner has btrfs-progs, so
       # instead every one of its programs is replaced with a stub that
       # fails loudly. Nothing this job runs may use them: the tools
@@ -554,13 +566,17 @@ jobs:
             echo "poisoned $path"
           done
       - name: chore lint
-        run: chore lint
+        run: |
+          chore lint
+          scripts/job-writes.sh mark lint
       - name: chore test
         # A good run of this step takes about 66 minutes. A call that never
         # returns (run 44790427420 sat 2.7 hours in one `setfattr`) fails here
         # instead of holding the runner until the job's 180 minutes end.
         timeout-minutes: 120
-        run: chore test
+        run: |
+          chore test
+          scripts/job-writes.sh mark test-rest
       # THE FLOORS. Per module or standalone target against the
       # whole-suite log, plus a total for each tier that runs on its own.
       # A suite missing from the log counts as zero.
@@ -629,6 +645,11 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
+      - name: What the job wrote
+        if: always()
+        run: |
+          mkdir -p tmp/logs
+          scripts/job-writes.sh report | tee tmp/logs/job-writes.txt
       - name: Keep the tier logs
         uses: actions/upload-artifact@v4
         if: always()
