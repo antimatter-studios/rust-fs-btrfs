@@ -87,9 +87,11 @@ export FLTH_STATE_DIR="$sandbox/state"
 unset FLTH_CONFIG FLTH_GUEST FS_BTRFS_TEST_TMPDIR
 unset FLTH_SHARED_MEMORY FLTH_SHARED_CPUS FLTH_SHARED_DISK
 export FLTH_CONFIG="$SUT/fs-linux-test-harness.toml"
-# The harness's memory admission, at CI's 4 GiB guest, answered by this guard
-# and not by the machine running it.
-export FLTH_SHARED_MEMORY=4G
+# The harness's memory admission, at CI's guest size (FLTH_SHARED_MEMORY in the
+# workflows), answered by this guard and not by the machine running it. The
+# harness since v0.13.0 refuses a CI guest over its 3072 MiB QEMU budget, so a
+# 4 GiB guest here would test a size CI can no longer boot.
+export FLTH_SHARED_MEMORY=1664M
 # No test here is about the watchdog, which would outlive the test by a minute.
 export FLTH_WATCHDOG=off
 # shellcheck source=../script-support/host-memory.sh
@@ -197,15 +199,14 @@ host_tools 0
 
 # --- 6. THE CONTROL: the admission is the harness's own, and says so. -----
 #
-# A host with 3700 MiB, about what a 4 GiB guest shows a run inside it, has no
-# room for a 4 GiB guest. The run fails, nothing boots, and the output names
+# A host with 1200 MiB has no room for CI's 1664 MiB guest. The run fails, nothing boots, and the output names
 # the step that refused and the numbers it read.
 reset
-give_host_memory "$sandbox" 3700
+give_host_memory "$sandbox" 1200
 CARGO_STUB=pass run; rc=$?
 [ "$rc" != 0 ] && ok "a host without room fails the run" || fail "a host without room fails the run (got $rc)"
-if grep -Fq 'not enough host memory for the shared guest: 3700 MiB available' "$sandbox/out" &&
-    grep -Fq '4096 MiB for the guest' "$sandbox/out"; then
+if grep -Fq 'not enough host memory for the shared guest: 1200 MiB available' "$sandbox/out" &&
+    grep -Fq '1664 MiB for the guest' "$sandbox/out"; then
     ok "the refusal and its numbers reach the output"
 else
     fail "the refusal and its numbers reach the output"
