@@ -53,6 +53,7 @@ mod suite {
     mod cli_label_kernel;
     mod cli_ls_recursive_kernel;
     mod cli_mkdir_kernel;
+    mod cli_mkdir_parents_refused;
     mod cli_mkfs_kernel;
     mod cli_oracle;
     mod cli_output_source;

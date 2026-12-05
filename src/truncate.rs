@@ -68,10 +68,7 @@ impl Filesystem {
     /// [`Error::NotAFile`] for anything but a regular file, and
     /// [`Error::UnsupportedFeature`] for every refusal the [module
     /// documentation](crate::truncate) lists. Nothing is written unless
-    /// everything is, except that a file ending partway through a sector,
-    /// or holding inline data, and grown past it commits the zeroed sector
-    /// first: if the growth after it then fails, the file ends at that
-    /// sector's boundary.
+    /// everything is.
     pub fn truncate(&mut self, ino: u64, size: u64) -> Result<()> {
         if self.writable.is_none() && self.subvolume_writes.is_some() {
             return self.writing_subvolume(|fs| fs.truncate(ino, size));
@@ -104,29 +101,19 @@ impl Filesystem {
                 // into a regular extent at offset 0 (#422) that the write
                 // fills to the next sector boundary with zeros; any growth
                 // past that boundary is then sector-aligned.
+                // The same commit sets the size past that boundary.
                 let boundary = (inode.size / sector + 1) * sector;
                 let zeros = vec![0u8; (size.min(boundary) - inode.size) as usize];
-                if self.subvolume_writes.is_some() {
-                    self.writing_subvolume(|fs| fs.write_moving_inline(ino, inode.size, &zeros))?;
-                } else {
-                    self.write_moving_inline(ino, inode.size, &zeros)?;
-                }
-                return self.truncate(ino, size);
+                self.write_moving_inline(ino, inode.size, &zeros, size)?;
+                return Ok(());
             }
             if !inode.size.is_multiple_of(sector) && !items.is_empty() {
                 // The rest of the old last sector may hold stale bytes, so
                 // it is rewritten copy-on-write with zeros past the old end,
-                // as the kernel does; the write moves the size up to the
-                // sector boundary or to `size`, whichever comes first, and
-                // any growth past that boundary is then sector-aligned.
+                // as the kernel does, and the same commit sets the size.
                 let boundary = inode.size.next_multiple_of(sector);
                 let zeros = vec![0u8; (size.min(boundary) - inode.size) as usize];
-                if self.subvolume_writes.is_some() {
-                    self.writing_subvolume(|fs| fs.write(ino, inode.size, &zeros))?;
-                } else {
-                    self.write(ino, inode.size, &zeros)?;
-                }
-                return self.truncate(ino, size);
+                return self.grow_past_last_sector(&inode, &zeros, size);
             }
             if !self.sb.has_no_holes() {
                 let from = inode.size.next_multiple_of(sector);

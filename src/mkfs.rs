@@ -275,7 +275,10 @@ pub fn format(dev: &dyn BlockDevice, opts: &Options) -> Result<()> {
 pub fn existing_signature(dev: &dyn BlockRead) -> Option<&'static str> {
     let mut head = vec![0u8; 128 * 1024];
     let n = (dev.size_bytes() as usize).min(head.len());
-    dev.read_at(0, &mut head[..n]).ok()?;
+    // What cannot be read may be a filesystem, and is not called empty.
+    if dev.read_at(0, &mut head[..n]).is_err() {
+        return Some("data that cannot be read");
+    }
     let head = &head[..n];
     let at = |off: usize, magic: &[u8]| head.get(off..off + magic.len()) == Some(magic);
     if at(65536 + 64, MAGIC) {
@@ -299,8 +302,26 @@ pub fn existing_signature(dev: &dyn BlockRead) -> Option<&'static str> {
     } else if at(510, &[0x55, 0xaa]) && head[446..510].iter().any(|b| *b != 0) {
         Some("an MBR partition table")
     } else {
-        None
+        second_superblock(dev)
     }
+}
+
+/// What the second or third superblock copy holds: a Btrfs volume whose first
+/// copy is lost still mounts from one of them.
+fn second_superblock(dev: &dyn BlockRead) -> Option<&'static str> {
+    for &offset in &SUPER_OFFSETS[1..] {
+        if offset + SUPER_SIZE as u64 > dev.size_bytes() {
+            continue;
+        }
+        let mut raw = vec![0u8; SUPER_SIZE];
+        if dev.read_at(offset, &mut raw).is_err() {
+            return Some("data that cannot be read");
+        }
+        if Superblock::parse_at(&raw, offset).is_ok() {
+            return Some("a Btrfs filesystem");
+        }
+    }
+    None
 }
 
 fn le16(v: u16) -> [u8; 2] {

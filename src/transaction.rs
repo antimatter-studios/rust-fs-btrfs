@@ -383,6 +383,9 @@ pub(crate) struct DataWrite {
     /// Tree blocks gaining a reference from a tree the change makes (#700):
     /// the children of a snapshot's copied root.
     pub block_refs: Vec<TreeBlockRef>,
+    /// Data the commit writes, each piece at its address, once the whole
+    /// change is planned and nothing more can refuse it.
+    pub contents: Vec<(u64, Vec<u8>)>,
 }
 
 /// A tree block gaining a keyed reference (#700), as each child of a copied
@@ -878,7 +881,7 @@ impl Filesystem {
             .collect();
         groups.sort_by_key(|g| self.on_leaving_device(g));
 
-        for runs in self.free_extents_by_group(&groups)? {
+        for (group, runs) in groups.iter().zip(self.free_extents_by_group(&groups)?) {
             for run in runs {
                 let mut at = run.start.next_multiple_of(nodesize);
                 while at + nodesize <= run.end() {
@@ -886,6 +889,7 @@ impl Filesystem {
                         && !self.is_pinned(at, nodesize)
                         && !self.on_superblock_copy(at, nodesize)?
                     {
+                        self.refuse_cached_in_use(group, at, nodesize)?;
                         return Ok(at);
                     }
                     at += nodesize;
@@ -2100,6 +2104,7 @@ impl Filesystem {
             let groups: BTreeSet<u64> = self.block_group_deltas(&plan, data)?.into_keys().collect();
             seed.extend(self.block_group_item_leaves(&groups)?.into_values());
             if seed.len() == before {
+                self.refuse_blocks_in_use(&plan)?;
                 return Ok(plan);
             }
         }
@@ -2109,6 +2114,26 @@ impl Filesystem {
              moves keeps dirtying extent tree leaves that were not already in it. \
              Breaking that needs reservations rather than another iteration"
         )))
+    }
+
+    /// Refuse a plan that gives out a block a tree still reads.
+    ///
+    /// On a volume whose extent tree has lost a tree block's record, the
+    /// block looks free, and the next change would be written over it.
+    fn refuse_blocks_in_use(&self, plan: &Plan) -> Result<()> {
+        let places = self.placements()?;
+        let nodesize = u64::from(self.sb.nodesize);
+        for new in plan.allocated() {
+            let near = new.saturating_sub(nodesize - 1)..new.saturating_add(nodesize);
+            if let Some((used, place)) = places.range(near).next() {
+                return Err(Error::UnsupportedFeature(format!(
+                    "the extent tree calls the block at {new} free, and the block at {used} is \
+                     in use in tree {}",
+                    place.owner
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The leaves `plan` fills past one block, each with the blocks its
@@ -2442,7 +2467,7 @@ impl Filesystem {
     /// The kernel files a reference whose hash key is taken at the next
     /// free key offset, so the probe walks up from the hash and matches
     /// each item by its root, inode and offset (#608). A gap ends it.
-    fn keyed_data_ref_leaf(
+    pub(crate) fn keyed_data_ref_leaf(
         &self,
         old: u64,
         tree: u64,

@@ -60,7 +60,9 @@ impl Filesystem {
     /// mapping a range.
     pub fn trim_ranges(&self) -> Result<Vec<TrimRange>> {
         let mut out = Vec::new();
-        for group in self.block_groups()? {
+        let groups = self.block_groups()?;
+        let unused = self.free_extents_by_group(&groups)?;
+        for (group, unused) in groups.into_iter().zip(unused) {
             if group.flags & (crate::chunk::block_group::RAID5 | crate::chunk::block_group::RAID6)
                 != 0
             {
@@ -71,8 +73,21 @@ impl Filesystem {
             }
             let free = match self.cached_free_extents(&group)? {
                 Some(free) => free,
-                None => self.free_extents(&group)?,
+                None => unused.clone(),
             };
+            // The free-space tree is a copy of what the extent tree says. A
+            // run it calls free that the extent tree does not may hold data.
+            if let Some(run) = free.iter().find(|r| {
+                !unused
+                    .iter()
+                    .any(|u| u.start <= r.start && r.end() <= u.end())
+            }) {
+                return Err(Error::UnsupportedFeature(format!(
+                    "the free-space tree calls the {} bytes at {} free and the extent tree does \
+                     not, so a trim could discard data in use",
+                    run.len, run.start
+                )));
+            }
             for run in free {
                 let copies = self.chunk_map().mirrors_at(run.start)?;
                 for mirror in 0..copies {

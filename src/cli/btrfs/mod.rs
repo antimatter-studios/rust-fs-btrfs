@@ -12,3 +12,4 @@ pub mod fs;
 pub mod fsck;
 pub mod import;
 pub mod mkfs;
+mod trial;

@@ -26,6 +26,7 @@ use std::sync::Arc;
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command as Cmd};
 
 use super::device;
+use super::trial::Trial;
 use fs_btrfs::balance::Balance;
 use fs_btrfs::inode::{FileType, Inode};
 use fs_btrfs::superblock::{compat_ro, incompat};
@@ -1017,14 +1018,21 @@ fn mode_arg(sub: &ArgMatches) -> Result<u32, CliError> {
 /// is decided first, on a read-only mount, so a refused command never
 /// opens the image for writing and makes no part of the chain; a chain
 /// already there all the way is success without opening it for writing
-/// either. Each directory is one committed transaction, and should one be
-/// refused all the same (a full leaf that cannot be split), the ones made
-/// before it are removed again, last first.
+/// either. Each directory is one committed transaction, so the whole chain is
+/// tried first on a copy whose writes stay in memory: one refused part of the
+/// way (no space, no inode numbers) leaves the image as it was.
 fn mkdir_parents(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliError> {
     let path = path_arg(sub);
     let mode = mode_arg(sub)?;
     let chain = chain(&device::mount(target, offset)?, path)?;
     if !chain.is_empty() {
+        // Tried first, with its writes kept in memory: what cannot be made
+        // whole is refused with the image as it was.
+        let trial = Trial::new(device::open(target, offset)?);
+        let mut fs = Filesystem::mount_rw(Arc::new(trial))
+            .map_err(|e| btrfs_error(target.to_string_lossy().as_bytes(), e))?;
+        make_chain(&mut fs, &chain, mode)?;
+        drop(fs);
         let dev = device::open_rw(target, offset)?;
         let mut fs = Filesystem::mount_rw(dev).map_err(|e| {
             btrfs_error(
@@ -1032,34 +1040,7 @@ fn mkdir_parents(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Out
                 e,
             )
         })?;
-        let mut made: Vec<u64> = Vec::with_capacity(chain.len());
-        let parent = |step: &Step, made: &[u64]| match step.parent {
-            Dir::Existing(ino) => ino,
-            Dir::Made(i) => made[i],
-        };
-        for step in &chain {
-            let bits = if step.named { mode } else { 0o755 };
-            let (uid, gid) = step.owner;
-            match fs.mkdir(parent(step, &made), step.name, bits, uid, gid) {
-                Ok(ino) => made.push(ino),
-                Err(e) => {
-                    // Last made, first removed, so each is empty when its
-                    // turn comes. The error reported is the one that
-                    // stopped the chain, and any removal that fails too.
-                    let mut refusal = state_error(step.shown, e);
-                    for done in chain[..made.len()].iter().rev() {
-                        if let Err(undo) = fs.rmdir(parent(done, &made), done.name) {
-                            refusal.message = format!(
-                                "{}; and removing {} again failed: {undo}",
-                                refusal.message,
-                                show(done.shown)
-                            );
-                        }
-                    }
-                    return Err(refusal);
-                }
-            }
-        }
+        make_chain(&mut fs, &chain, mode)?;
     }
     let text = if chain.is_empty() {
         format!("{} exists; nothing created", show(path))
@@ -1083,6 +1064,40 @@ fn mkdir_parents(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Out
     }
     fields.push(("created", Json::from(created)));
     Ok(Outcome::report(Json::object(fields)).with_text(text))
+}
+
+/// Make each directory of `chain`, one committed transaction each, taking
+/// those made away again if one is refused.
+fn make_chain(fs: &mut Filesystem, chain: &[Step], mode: u32) -> Result<(), CliError> {
+    let mut made: Vec<u64> = Vec::with_capacity(chain.len());
+    let parent = |step: &Step, made: &[u64]| match step.parent {
+        Dir::Existing(ino) => ino,
+        Dir::Made(i) => made[i],
+    };
+    for step in chain {
+        let bits = if step.named { mode } else { 0o755 };
+        let (uid, gid) = step.owner;
+        match fs.mkdir(parent(step, &made), step.name, bits, uid, gid) {
+            Ok(ino) => made.push(ino),
+            Err(e) => {
+                // Last made, first removed, so each is empty when its
+                // turn comes. The error reported is the one that
+                // stopped the chain, and any removal that fails too.
+                let mut refusal = state_error(step.shown, e);
+                for done in chain[..made.len()].iter().rev() {
+                    if let Err(undo) = fs.rmdir(parent(done, &made), done.name) {
+                        refusal.message = format!(
+                            "{}; and removing {} again failed: {undo}",
+                            refusal.message,
+                            show(done.shown)
+                        );
+                    }
+                }
+                return Err(refusal);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The directory a directory of a chain is made in: one already on the

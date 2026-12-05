@@ -186,6 +186,18 @@ impl Filesystem {
             {
                 return Ok(false);
             }
+            let owner = self.refuse_other_owner(
+                ino,
+                piece.start,
+                piece.start.wrapping_sub(piece.ref_offset),
+                piece.extent_start,
+                refs,
+            );
+            match owner {
+                Ok(()) => {}
+                Err(Error::UnsupportedFeature(_)) => return Ok(false),
+                Err(e) => return Err(e),
+            }
         }
         Ok(true)
     }
@@ -260,12 +272,217 @@ impl Filesystem {
                 )));
             }
 
+            self.refuse_other_owner(
+                ino,
+                piece.start,
+                piece.start.wrapping_sub(piece.ref_offset),
+                piece.extent_start,
+                refs,
+            )?;
+
             let within = pos - piece.start;
             let chunk = ((piece.len - within) as usize).min(len - done);
             plan.push((logical + within, chunk));
             done += chunk;
         }
         Ok(plan)
+    }
+
+    /// Refuse the extent the item of `ino` at `file_offset` names unless
+    /// every reference its record counts, `refs` of them, is held by that
+    /// file. An extent of another file, or of a tree block, is never
+    /// written where it lies, however few references it has.
+    ///
+    /// `ref_offset` is the file offset the extent's first byte would sit at.
+    pub(crate) fn refuse_other_owner(
+        &self,
+        ino: u64,
+        file_offset: u64,
+        ref_offset: u64,
+        bytenr: u64,
+        refs: u64,
+    ) -> Result<()> {
+        use crate::backref::{EXTENT_DATA_REF, SHARED_DATA_REF};
+        let tree = self.read_tree_id()?;
+        let root = self.extent_tree_root()?;
+        let reader = self.pool_reader();
+        let record = reader
+            .tree()
+            .find_all(root, bytenr, key_type::EXTENT_ITEM)?
+            .into_iter()
+            .next()
+            .map(|i| i.data)
+            .unwrap_or_default();
+        let item = DiskKey {
+            objectid: ino,
+            key_type: crate::fs::EXTENT_DATA_KEY,
+            offset: file_offset,
+        };
+        let leaf = reader.tree().descend(self.fs_tree_root, &item)?;
+        let leaf = leaf.header.bytenr;
+        let le64 = |b: &[u8]| u64::from_le_bytes(b.try_into().expect("8 bytes"));
+        let le32 = |b: &[u8]| u64::from(u32::from_le_bytes(b.try_into().expect("4 bytes")));
+        // What the file holds: inline references by inode, or by the leaf
+        // its item is in, and the same filed as items of their own.
+        let mut held = 0u64;
+        for r in crate::backref::inline_refs(key_type::EXTENT_ITEM, &record)? {
+            let p = &r.payload;
+            match r.kind {
+                EXTENT_DATA_REF if le64(&p[..8]) == tree && le64(&p[8..16]) == ino => {
+                    held = held.saturating_add(le32(&p[24..28]));
+                }
+                SHARED_DATA_REF if le64(&p[..8]) == leaf => {
+                    held = held.saturating_add(le32(&p[8..12]));
+                }
+                _ => {}
+            }
+        }
+        if held < refs {
+            if let Some((key, _)) = self.keyed_data_ref_leaf(bytenr, tree, ino, ref_offset)? {
+                let keyed = reader.tree().search(root, &key)?;
+                held = held.saturating_add(
+                    keyed
+                        .and_then(|i| i.data.get(24..28).map(le32))
+                        .unwrap_or_default(),
+                );
+            }
+            let shared = DiskKey {
+                objectid: bytenr,
+                key_type: SHARED_DATA_REF,
+                offset: leaf,
+            };
+            held = held.saturating_add(
+                reader
+                    .tree()
+                    .search(root, &shared)?
+                    .and_then(|i| i.data.get(..4).map(le32))
+                    .unwrap_or_default(),
+            );
+        }
+        if crate::backref::flags(&record) != Some(crate::extent_write::EXTENT_FLAG_DATA)
+            || held != refs
+        {
+            return Err(Error::UnsupportedFeature(format!(
+                "inode {ino}: the extent at {bytenr} is recorded as data of another file or \
+                 tree, so writing it where it lies could change what that reads"
+            )));
+        }
+        let len = self.extent_item(bytenr)?.1;
+        self.refuse_overlapped(ino, bytenr, len)
+    }
+
+    /// Refuse the extent `[at, at + len)` of `ino` unless it lies inside one
+    /// data block group and no other record of the extent tree shares a byte
+    /// with it. Only the records around it are read.
+    fn refuse_overlapped(&self, ino: u64, at: u64, len: u64) -> Result<()> {
+        use crate::chunk::key_type::{EXTENT_ITEM, METADATA_ITEM};
+        let refused = |why: String| {
+            Err(Error::UnsupportedFeature(format!(
+                "inode {ino}: the extent at {at} of {len} bytes {why}, so writing it where it \
+                 lies could change what that holds"
+            )))
+        };
+        let end = at.saturating_add(len);
+        let Some(group) = self.block_groups()?.into_iter().find(|g| {
+            g.flags & crate::chunk::block_group::DATA != 0 && g.contains(at) && end <= g.end()
+        }) else {
+            return refused("is not inside a data block group".into());
+        };
+        let nodesize = u64::from(self.sb.nodesize);
+        let root = self.extent_tree_root()?;
+        let reader = self.pool_reader();
+        let tree = reader.tree();
+        // The records that start inside it.
+        let from = DiskKey {
+            objectid: at,
+            key_type: 0,
+            offset: 0,
+        };
+        let mut other = None;
+        tree.for_each_from(root, &from, &mut |k: &DiskKey, _: &[u8]| {
+            if k.objectid >= end {
+                return Ok(false);
+            }
+            if matches!(k.key_type, EXTENT_ITEM | METADATA_ITEM)
+                && (k.objectid, k.key_type, k.offset) != (at, EXTENT_ITEM, len)
+            {
+                other = Some(k.objectid);
+            }
+            Ok(other.is_none())
+        })?;
+        // And the nearest one that starts before it, in its group.
+        let order = |k: &DiskKey| (k.objectid, k.key_type, k.offset);
+        let mut target = DiskKey {
+            objectid: at.saturating_sub(1),
+            key_type: METADATA_ITEM,
+            offset: u64::MAX,
+        };
+        while other.is_none() && target.objectid >= group.start {
+            let leaf = tree.descend(root, &target)?;
+            let Some(before) = leaf
+                .body
+                .items()
+                .unwrap_or(&[])
+                .iter()
+                .map(|i| i.key)
+                .filter(|k| order(k) <= order(&target))
+                .max_by_key(order)
+            else {
+                break;
+            };
+            let before_len = match before.key_type {
+                EXTENT_ITEM => before.offset,
+                METADATA_ITEM => nodesize,
+                // A reference or a group's item: the record it belongs to,
+                // if it has one, sorts just before it.
+                _ => {
+                    if target.objectid == 0 {
+                        break;
+                    }
+                    target = if before.objectid == target.objectid {
+                        DiskKey {
+                            objectid: target.objectid.saturating_sub(1),
+                            ..target
+                        }
+                    } else {
+                        DiskKey {
+                            objectid: before.objectid,
+                            ..target
+                        }
+                    };
+                    continue;
+                }
+            };
+            if before.objectid.saturating_add(before_len) > at {
+                other = Some(before.objectid);
+            }
+            break;
+        }
+        match other {
+            Some(other) => refused(format!("shares bytes with the one recorded at {other}")),
+            None => Ok(()),
+        }
+    }
+
+    /// The id of the subvolume this handle reads, by its root's address.
+    fn read_tree_id(&self) -> Result<u64> {
+        use crate::fs::{root_item, ROOT_ITEM_KEY};
+        if self.tree_root(objectid::FS_TREE)? == self.fs_tree_root {
+            return Ok(objectid::FS_TREE);
+        }
+        let at = root_item::BYTENR..root_item::BYTENR + 8;
+        let mut found = None;
+        self.pool_reader()
+            .tree()
+            .for_each(self.sb.root, &mut |key: &DiskKey, data: &[u8]| {
+                if key.key_type == ROOT_ITEM_KEY
+                    && data.get(at.clone()) == Some(&self.fs_tree_root.to_le_bytes()[..])
+                {
+                    found = Some(key.objectid);
+                }
+                Ok(found.is_none())
+            })?;
+        found.ok_or(Error::NotFound)
     }
 
     /// How many references the extent beginning at `bytenr` has, how
