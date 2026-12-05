@@ -6,7 +6,7 @@ name: Box cache
 on:
   push:
     branches: [main]
-    # The pinned harness, and so the box, changes only with these files.
+    # The weekly run picks up a moved harness tag; pushes here seed it sooner.
     paths: ['.github/**']
   schedule:
     - cron: '43 4 * * 1'
@@ -45,8 +45,9 @@ jobs:
         with:
           repository: antimatter-studios/fs-linux-test-harness
           # Harness #337 adds --add-box using verified GitHub release assets.
-          # Keep its box pins in step with the harness pinned in chores.yml.
-          ref: 859ce523e424279f092e1c713fe9d6297cee7dcd
+          # The harness chores.yml follows, so its box pins match the VM jobs'.
+          # The box key is read from the checked-out commit, never the tag name.
+          ref: latest
           path: .box-harness
           persist-credentials: false
       - name: Read the pinned box cache key

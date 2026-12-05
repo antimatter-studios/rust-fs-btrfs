@@ -26,7 +26,7 @@ chore_min_version: 0.10.0
 # repository was migrated onto):
 #
 #   chore siblings     check out ../rust-fs-core and ../fs-linux-test-harness
-#                      at their pinned refs
+#                      at their configured refs
 #   chore tools        install and verify what the HOST needs: ripgrep, and
 #                      the VM (Vagrant, QEMU, KVM/HVF). NOT btrfs-progs
 #   chore fixtures     build test-disks/ — kernel-made, so in the harness VM
@@ -351,7 +351,12 @@ vars:
   # guest run gets a private disk-backed temporary directory.
   # v0.11.1: ci-setup-linux.sh leaves an already read-write /dev/kvm alone,
   # so a runner with no udev daemon passes setup.
-  LINUX_HARNESS_REF: v0.11.1
+  # latest: follow the harness's moving tag (owner policy, 2026-12-04), so no
+  # pull request pins a release; the install-virtiofsd refs in
+  # .github/workflows say @latest too. `chore siblings` fetches the commit in
+  # LINUX_HARNESS_SHA when it is set, else the tag's commit now. No cache key
+  # here holds this ref; one that did would have to key on that commit.
+  LINUX_HARNESS_REF: latest
 
 # The harness's consumer tasks, as `chore vm:<task>`. OPTIONAL because the
 # harness is a sibling that `chore siblings` itself checks out: without
@@ -407,6 +412,11 @@ tasks:
           fs-linux-test-harness '{{.LINUX_HARNESS_URL}}' '{{.LINUX_HARNESS_REF}}' \
         | while IFS="$(printf '\t')" read -r name url ref; do
             dir="$siblings_root/$name"
+            # A moving tag can name one commit for a whole run.
+            if [ "$name" = fs-linux-test-harness ] && [ "$ref" = latest ] &&
+               [ -n "${LINUX_HARNESS_SHA:-}" ]; then
+              ref="$LINUX_HARNESS_SHA"
+            fi
             # -e, not -d: a worktree's .git is a FILE naming its gitdir, and every
             # working copy here is a worktree, a pinned sibling included.
             if [ ! -e "$dir/.git" ]; then
