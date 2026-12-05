@@ -61,9 +61,11 @@ export FLTH_TEST_STUB="$sandbox/stub"
 export FLTH_TEST_GUEST_BASH="${FLTH_TEST_GUEST_BASH:-bash}"
 export FLTH_CACHE_DIR="$sandbox/cache"
 export FLTH_STATE_DIR="$sandbox/state"
-# The harness's memory admission, at CI's 4 GiB guest, answered by this guard
-# and not by the machine running it.
-export FLTH_SHARED_MEMORY=4G
+# The harness's memory admission, at CI's guest size (FLTH_SHARED_MEMORY in the
+# workflows), answered by this guard and not by the machine running it. The
+# harness since v0.13.0 refuses a CI guest over its 3072 MiB QEMU budget, so a
+# 4 GiB guest here would test a size CI can no longer boot.
+export FLTH_SHARED_MEMORY=1664M
 # No test here is about the watchdog, which would outlive the test by a minute.
 export FLTH_WATCHDOG=off
 # shellcheck source=../script-support/host-memory.sh
