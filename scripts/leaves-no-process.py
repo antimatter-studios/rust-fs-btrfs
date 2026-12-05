@@ -62,9 +62,12 @@ def main():
     # Blocked until the handlers know the pid, so a signal cannot fall between.
     signals = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
     signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-    main_pid = subprocess.Popen(
+    # The Popen object is kept: dropping it lets its finalizer reap the child
+    # with waitpid(pid, WNOHANG), and the wait below would then find no child.
+    child = subprocess.Popen(
         command, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
-    ).pid
+    )
+    main_pid = child.pid
     running = True
 
     def forward(number, _frame):
