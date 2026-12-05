@@ -79,11 +79,6 @@ jobs:
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: Run the research in the guest
         run: |
           . ../fs-linux-test-harness/scripts/vm-session.sh
