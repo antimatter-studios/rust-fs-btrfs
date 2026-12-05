@@ -26,8 +26,8 @@ use std::sync::Arc;
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command as Cmd};
 
 use super::device;
-use super::trial::Trial;
 pub(super) use super::errors::{btrfs_error, show, state_error};
+use super::trial::Trial;
 use fs_btrfs::balance::Balance;
 use fs_btrfs::inode::{FileType, Inode};
 use fs_btrfs::superblock::{compat_ro, incompat};
