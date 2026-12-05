@@ -30,9 +30,9 @@ env:
   CHORE_VERSION: "0.11.0"
   FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
-  # The Debian 11 guest is fs-linux-test-harness#361 (head 5625e8c), not yet
+  # The Debian 11 guest is fs-linux-test-harness#361 (head 286cf53), not yet
   # in a release. Replace this with LINUX_HARNESS_REF once a release has it.
-  RESEARCH_HARNESS_REF: 5625e8cd600597d6c7485f3b8dc2574d750ab6c0
+  RESEARCH_HARNESS_REF: 286cf5347f52ac9d4075d58abb750a561c2a145e
 
 jobs:
   research-gate:
