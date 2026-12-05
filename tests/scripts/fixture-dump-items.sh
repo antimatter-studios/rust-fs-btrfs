@@ -86,13 +86,26 @@ expect("verity: an item with no disk extent does not take the next item's",
            + item(1, '260 EXTENT_DATA 0', data(13631488, 0))), '')
 
 # dirty log compressedcut: the compression of the logged sector at 32768.
+# The recipe streams the dump from a file one item at a time, so the reader is
+# run with the recipe's own record splitter and search, over a file.
 search = only("the compressedcut recipe's item reader",
-              r'(?m)^    logged = (re\.search\(.*?, dump\))\n')
+              r'(?m)^    logged = (search\(.*?, dump\))\n')
+helpers = only("the dirty log recipe's streaming search",
+               r'(?m)^(ITEM_LIMIT = .*?^def search\(pattern, path\):\n    return [^\n]*\n)')
 
 
 def logged(dump):
-    found = eval(search, {'re': re, 'dump': dump})
-    return found and found.group(1)
+    import os, tempfile
+    with tempfile.NamedTemporaryFile('w', suffix='.dump', delete=False) as f:
+        f.write(dump)
+    try:
+        scope = {'re': re}
+        exec(helpers, scope)
+        scope['dump'] = f.name
+        found = eval(search, scope)
+        return found and found.group(1)
+    finally:
+        os.unlink(f.name)
 
 
 key = '257 EXTENT_DATA 32768'
