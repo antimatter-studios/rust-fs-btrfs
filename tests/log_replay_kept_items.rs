@@ -16,11 +16,11 @@ use fs_btrfs::chunk::DiskKey;
 use fs_btrfs::dir::{name_hash, DIR_INDEX_KEY, DIR_ITEM_KEY, XATTR_ITEM_KEY};
 use fs_btrfs::fs::Filesystem;
 use fs_btrfs::inode::{INODE_ITEM_KEY, INODE_REF_KEY};
-use fs_btrfs::log_tree::DIR_LOG_INDEX_KEY;
+use fs_btrfs::log_tree::{DIR_LOG_INDEX_KEY, INODE_EXTREF_KEY};
 use fs_btrfs::tree_write::{build_leaf, BlockIdentity, LeafItem};
 use fs_btrfs::verity::{VERITY_DESC_ITEM_KEY, VERITY_MERKLE_ITEM_KEY};
 use fs_btrfs::Error;
-use fs_btrfs_test_support::{fixture, snapshot_image, ScratchImage};
+use fs_btrfs_test_support::{fixture, sha256_file, snapshot_image, ScratchImage};
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -139,17 +139,14 @@ impl BlockDevice for RefusesChange {
 /// A private copy of a crash image, removed when the test ends.
 struct Volume {
     device: Arc<FileDevice>,
-    _image: ScratchImage,
+    image: ScratchImage,
 }
 
 impl Volume {
     fn new(image: &str) -> Volume {
         let image = snapshot_image(fixture(image)).expect("copy the fixture to scratch");
         let device = Arc::new(FileDevice::open_rw(image.path()).expect("open the scratch image"));
-        Volume {
-            device,
-            _image: image,
-        }
+        Volume { device, image }
     }
 
     /// The volume's committed trees.
@@ -281,6 +278,16 @@ impl Volume {
         assert!(
             matches!(error, Some(Error::DirtyLog)),
             "{what} must be refused with DirtyLog: {error:?}"
+        );
+    }
+
+    fn assert_refused_with_unchanged_image(&self, what: &str) {
+        let before = sha256_file(self.image.path()).unwrap();
+        self.assert_refused(what);
+        assert_eq!(
+            sha256_file(self.image.path()).unwrap(),
+            before,
+            "{what} changed the image"
         );
     }
 
@@ -496,6 +503,84 @@ fn a_committed_link_or_node_the_log_holds_is_refused_without_writing() {
             assert!(of(&after, ino).next().is_some(), "k stays");
         } else {
             volume.assert_refused("a committed link or node the log holds");
+        }
+    }
+}
+
+#[test]
+fn an_extended_reference_of_a_file_keeping_another_name_is_refused_without_writing() {
+    let volume = Volume::new(LINK);
+    let ((ino, f_index), (g, g_index)) = (volume.named("f"), volume.named("g"));
+    assert_eq!(ino, g, "f and g are names of the same inode");
+    volume.edit_committed(|items| {
+        *find(items, key(ino, INODE_REF_KEY, ROOT_DIR)) = reference(f_index, "f");
+        let mut extended = ROOT_DIR.to_le_bytes().to_vec();
+        extended.extend(reference(g_index, "g"));
+        let hash = u64::from(!crc32c::crc32c_append(!(ROOT_DIR as u32), b"g"));
+        items.push((key(ino, INODE_EXTREF_KEY, hash), extended));
+    });
+    volume.remove_only(g_index, 1);
+    volume.assert_refused_with_unchanged_image("an extended-reference name removed while f stays");
+
+    let control = Volume::new(LINK);
+    control.remove_only(g_index, 1);
+    let mut after = control.assert_replays_without("g");
+    assert_eq!(
+        *find(&mut after, key(ino, INODE_REF_KEY, ROOT_DIR)),
+        reference(f_index, "f")
+    );
+}
+
+/// The log creates a FIFO as z and removes a committed directory entry p
+/// pointing to that same inode number, which has no committed inode item.
+#[test]
+fn a_name_of_an_inode_the_log_creates_is_refused_without_writing() {
+    for dangling_name in [true, false] {
+        let volume = Volume::new(NODES);
+        let (ino, old_index) = volume.named("p");
+        let new_index = 100;
+        let mut committed = volume.committed();
+        let inode = find(&mut committed, key(ino, INODE_ITEM_KEY, 0)).clone();
+        let entry = renamed(
+            find(&mut committed, key(ROOT_DIR, DIR_INDEX_KEY, old_index)),
+            "z",
+        );
+        volume.edit_committed(|items| {
+            items.retain(|(k, _)| k.objectid != ino);
+            if !dangling_name {
+                items.retain(|(k, _)| {
+                    *k != key(ROOT_DIR, DIR_INDEX_KEY, old_index)
+                        && *k != key(ROOT_DIR, DIR_ITEM_KEY, name_hash(b"p"))
+                });
+                grow(
+                    find(items, key(ROOT_DIR, INODE_ITEM_KEY, 0)),
+                    INODE_SIZE,
+                    -2,
+                );
+            }
+        });
+        volume.remove_only(old_index, i64::from(dangling_name));
+        volume.edit_log(|items| {
+            grow(find(items, key(ROOT_DIR, INODE_ITEM_KEY, 0)), INODE_SIZE, 2);
+            items.extend([
+                (key(ino, INODE_ITEM_KEY, 0), inode),
+                (key(ino, INODE_REF_KEY, ROOT_DIR), reference(new_index, "z")),
+                (key(ROOT_DIR, DIR_INDEX_KEY, new_index), entry),
+                (
+                    key(ROOT_DIR, DIR_LOG_INDEX_KEY, new_index),
+                    new_index.to_le_bytes().to_vec(),
+                ),
+            ]);
+        });
+        if dangling_name {
+            volume.assert_refused_with_unchanged_image(
+                "a name removed from an inode the log creates",
+            );
+        } else {
+            let fs = Filesystem::mount_rw(volume.device.clone() as Arc<dyn BlockDevice>)
+                .expect("creating the FIFO without a dangling name replays");
+            assert_eq!(fs.superblock().log_root, 0);
+            assert_eq!(fs.lookup_path("/z").unwrap().ino, ino);
         }
     }
 }
