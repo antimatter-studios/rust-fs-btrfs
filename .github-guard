@@ -13,8 +13,9 @@
 #           fixtures, the kernel-made fixtures built in the
 #           fs-linux-test-harness VM, the whole suite (lint, unit, the
 #           btrfs-progs oracles, the kernel oracles) on x86_64, the
-#           VM-free tiers on aarch64, and the suite compiled and run
-#           inside the guest.
+#           VM-free tiers on aarch64, and the guest smoke that boots the
+#           guest and checks its tooling answers (the suite compiled and
+#           run inside the guest is a macOS developer's own run, not a job).
 #
 # WHY A GATE RATHER THAN A LIST OF JOBS (#187). This file used to name two
 # jobs — `test-ubuntu-latest` and `validate against kernel btrfs driver` —

@@ -39,6 +39,9 @@ chore_min_version: 0.10.0
 #                      damages itself)
 #   chore test:kernel  the driver writes, THE REAL KERNEL reads back: our
 #                      images loop-mounted by Linux in the guest
+#   chore guest-smoke  the guest boots and this repository's guest tooling
+#                      answers: its tools, a writable share, a loop device
+#                      and a command's exit status (CI's thin in-guest check)
 #   chore test:vm      the whole suite compiled and run INSIDE the guest
 #   chore test         everything, exactly as CI runs it
 #
@@ -392,7 +395,7 @@ tasks:
         --not-covered "test-arm64: native arm64 coverage requires an arm64 Linux host"
         --not-covered "cli packaging: Linux x86_64 release tarball layout"
         lint test:scripts test:unit tools test:hole-prealloc fixtures test
-        test:images test:kernel-new test:staged-cli check:semver
+        test:images guest-smoke test:kernel-new test:staged-cli check:semver
 
   siblings:
     desc: Check out the sibling repos this crate builds and tests against, at their pinned refs
@@ -833,8 +836,26 @@ tasks:
       - scripts/tools.sh --check
       - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" ../rust-fs-core/scripts/tier.sh test:kernel-new kernel-new 600 60000 -- scripts/test.sh --locked --profile test $(scripts/test-targets.sh kernel-new) -- --show-output'
 
+  guest-smoke:
+    desc: 'The harness guest boots, and this repo''s guest tooling answers (CI''s guest smoke)'
+    # CI runs this in its `guest-smoke` job, and it is the thin check that
+    # the in-guest path works: the guest boots, the btrfs-progs tools are
+    # installed, the share is writable, a loop device can be allocated, and a
+    # command's exit status comes back. NOT the suite (see `test:vm` below):
+    # every test it runs already runs in CI's own jobs.
+    # scripts/guest-smoke.sh writes tmp/logs/guest-smoke.log and prints the
+    # verdict naming it, like a tier.
+    cmds:
+      - scripts/guest-smoke.sh
+
   test:vm:
     desc: 'The whole suite, compiled and run INSIDE the harness VM (how a Mac runs the Linux tests)'
+    # LOCAL, AND NOT A CI JOB. The whole suite is not run in CI: every test
+    # it runs already runs in CI's own jobs, so a second in-guest run
+    # repeated them (31 minutes and 20 GB written per run). A developer on a
+    # Mac runs it themselves. CI's `guest smoke` job (`scripts/guest-smoke.sh`,
+    # through `chore guest-smoke`) is the thin check that the guest boots and
+    # this path's tooling answers, and it is not this task.
     # scripts/guest-suite.sh, through the harness's [test] guest_command.
     # The toolchain and the build directory live on the VM's own disk, so
     # the first run on a boot pays a full build, later runs on it are

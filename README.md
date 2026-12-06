@@ -277,6 +277,12 @@ and reports each task's verdict and log under `tmp/logs/`. The runner,
 `scripts/prove.sh`, is ported from rust-fs-core #524 because the pinned core
 revision does not ship it yet.
 
+CI does not run that in-guest suite (`chore test:vm`): every test it runs
+already runs in CI's own jobs, so a second in-guest run repeated them. Its
+`guest-smoke` job runs `chore guest-smoke`, which boots the guest and checks
+that the guest tooling answers; a developer on a Mac runs the whole suite in
+the guest themselves.
+
 The runner-selection jobs (`*-gate`), `changes` and `ci-ok` handle GitHub
 scheduling and aggregation. The unit timing soak is opt-in in CI, and the
 `cli` job's x86_64 release tarball check is CI-only. The `test-arm64` tiers
@@ -293,6 +299,7 @@ Linux.
 | `chore test:images` | reads a fixture, needs no VM; this is what a machine without KVM can still run |
 | `chore test:oracle` | the driver writes, btrfs-progs reads back, every tool call inside the guest |
 | `chore test:kernel` | the driver writes, **the real kernel** reads back: our images loop-mounted in the guest |
+| `chore guest-smoke` | the guest boots and its guest tooling answers (CI's smoke; not the suite) |
 | `chore test:vm` | the whole suite compiled and run inside the guest |
 | `chore test:scripts` | the shell tests |
 
