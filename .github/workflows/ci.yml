@@ -25,10 +25,15 @@ name: CI
 #                architecture-independent (they read the same images) and
 #                are covered by `test`; so are the script tests, which
 #                check the tree rather than the machine.
-#   (removed)    `chore test:vm`, the whole suite COMPILED AND RUN INSIDE
-#                the guest, is how a macOS host runs a Linux suite. CI does
-#                not run it: it runs no test the jobs above do not, and
-#                cost 31 minutes and 20 GB written on every run.
+#   guest-smoke  the harness guest boots and this repository's guest tooling
+#                answers: its tools are installed, the share is writable, a
+#                loop device can be allocated and a command's exit status
+#                comes back. The whole suite is NOT compiled and run in the
+#                guest any more (`chore test:vm`, removed): every test it
+#                ran already runs in the jobs above, so a second in-guest
+#                run repeated them, and it cost 31 minutes and 20 GB written
+#                on every run. A developer on a Mac runs it themselves, and
+#                this job is what notices the in-guest path itself rotting.
 #   test-kernel-new
 #                `chore test:kernel-new`: the suites that need a 6.7 or
 #                later kernel, on the harness's Debian 13 guest.
@@ -851,6 +856,77 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  guest-smoke-gate:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  # THE WHOLE SUITE IS NOT RUN IN THE GUEST HERE. It runs in the jobs
+  # above (`chore test:vm` is no longer a CI job), and would repeat every
+  # test they run. This is the thin check that the in-guest path itself
+  # still works, for a developer on a Mac whose `chore test` goes through
+  # the guest.
+  guest-smoke:
+    name: guest smoke (the guest boots and the guest tooling answers)
+    needs: [changes, guest-smoke-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.guest-smoke-gate.outputs.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-build-packages.sh
+      - name: Install chore
+        run: scripts/ci-install-chore.sh
+      - name: chore siblings
+        run: chore siblings
+      - name: Upstream virtiofsd 1.14.0
+        # As in the `test` job (#794). The tag must match
+        # LINUX_HARNESS_REF in chores.yml.
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: The guest boots, and its tooling answers
+        id: smoke
+        run: chore guest-smoke
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
+      - name: Keep the tier logs
+        # The smoke writes its detail to tmp/logs/guest-smoke.log and prints
+        # a verdict, like every other tier. `if: always()` because the run
+        # worth reading is the one that failed; not before the smoke ran,
+        # though, or there is no log and this step's red hides the real one.
+        if: always() && steps.smoke.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ github.job }}
+          path: tmp/logs/
+          if-no-files-found: error
+          retention-days: 7
+
   cli-gate:
     needs: [fixtures, changes]
     runs-on: antimatter-vps-gate
@@ -1014,7 +1090,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver, ci-ok-gate]
+    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, guest-smoke-gate, guest-smoke, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
@@ -1029,7 +1105,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           CODE: ${{ needs.changes.outputs.code }}
-          FULL_JOBS: '["fixtures", "fixtures-gate", "test", "test-gate", "test-arm64", "test-arm64-gate", "test-kernel-new", "test-kernel-new-gate", "cli", "cli-gate"]'
+          FULL_JOBS: '["fixtures", "fixtures-gate", "test", "test-gate", "test-arm64", "test-arm64-gate", "test-kernel-new", "test-kernel-new-gate", "guest-smoke", "guest-smoke-gate", "cli", "cli-gate"]'
         run: |
           set -euo pipefail
           case "$CODE" in true|false) ;; *) echo "::error::missing full-pipeline decision"; exit 1 ;; esac

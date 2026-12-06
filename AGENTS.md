@@ -319,6 +319,7 @@ chore lint         # fmt, the agent-core check, clippy
 chore staticlib    # what the app links
 chore cli:install  # the command-line tools, staged in tmp/cli/bin
 chore test:cli     # those tools as installed, first on PATH
+chore guest-smoke  # the guest boots and this repo's guest tooling answers (CI's smoke)
 ```
 
 `chore prove` runs every task the Linux CI jobs run, one after another, and ends
@@ -326,11 +327,13 @@ with a verdict naming each task and its log. Its runner `scripts/prove.sh` is po
 from rust-fs-core #524 (the pinned core lacks it), and
 `tests/scripts/test-prove-covers-ci.sh` fails when a Linux CI command has no task in it.
 
-CI runs `unit`, `fixtures`, `test`, `test-arm64`, `test-kernel-new`, `cli`,
-aggregated by `ci-ok`. `chore test:vm` (the whole suite inside
-the guest) is not run in CI, because every test in it already runs there. `chore test:kernel-new`
-runs `tests/kernel_new/` on the Debian 13 guest, on a Linux host only;
-`chore test` does not include it.
+CI runs `unit`, `fixtures`, `test`, `test-arm64`, `test-kernel-new`,
+`guest-smoke`, `cli`, aggregated by `ci-ok`. CI does **not** run
+`chore test:vm` (the whole suite inside the guest): every test it runs
+already runs in those jobs, so a second in-guest run repeated them. A
+developer on a Mac runs it themselves; `guest-smoke` is what notices the
+in-guest path rotting. `chore test:kernel-new` runs `tests/kernel_new/` on
+the Debian 13 guest, on a Linux host only; `chore test` does not include it.
 
 Pull requests, including every layer of a native `gh stack`, run lint, shell
 guards, unit tests and the API compatibility check. The merge queue runs the
