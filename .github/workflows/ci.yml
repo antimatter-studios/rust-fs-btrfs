@@ -90,7 +90,7 @@ on:
   # bottom no run at all -- which a merge queue then reads as nothing
   # failing.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   # Main merges through a merge queue: each group of queued pull requests is
   # tested on a temporary branch, main plus the group in order, and the
   # queue reads `ci-ok` only from a workflow that triggers here. That run,
