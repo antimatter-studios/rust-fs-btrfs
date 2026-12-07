@@ -57,7 +57,8 @@
 //! In a pool, a new single or DUP chunk goes on the writable member with
 //! the most unallocated space, each copy of a RAID1, RAID1C3 or RAID1C4
 //! chunk on one of as many different members, the most unallocated first
-//! (#816), and the old chunk's device extents are removed from whichever
+//! (#816), a RAID10, RAID5 or RAID6 chunk striped over as many members as
+//! have room (#816), and the old chunk's device extents are removed from whichever
 //! members hold them (#702).
 //! [`Filesystem::relocate_block_group_off`] keeps one member out of it:
 //! no new chunk stripe is placed there, and tree blocks only when no other
@@ -70,8 +71,7 @@
 //!
 //! Besides everything above, it refuses a system group's conversion, a
 //! conversion to another profile but a single data or metadata group's to DUP or a DUP
-//! one's to single (#587, #588), a group of any other profile but single,
-//! DUP, RAID1, RAID1C3 and RAID1C4, a group with a stripe on a device
+//! one's to single (#587, #588), a RAID0 group, a group with a stripe on a device
 //! the mount does not write (a seed's), one with no free-space tree, and
 //! a group holding an extent with a sector that a checksummed file's
 //! regular item names and that has no checksum, each before anything is
@@ -563,7 +563,7 @@ impl Filesystem {
                     )),
                     other => other,
                 })?;
-            let stripes = place_chunk(&spaces, group.flags, group.length)?.ok_or_else(|| {
+            let placed = place_chunk(&spaces, group.flags, group.length)?.ok_or_else(|| {
                 let why = no_room(&others, group.length, stripe_copies(group.flags));
                 Error::UnsupportedFeature(format!(
                     "device {devid} cannot be emptied, because balance cannot move the \
@@ -571,9 +571,9 @@ impl Filesystem {
                     group.start
                 ))
             })?;
-            for (to, at) in stripes {
+            for (to, at) in placed.stripes {
                 if let Some(space) = spaces.iter_mut().find(|s| s.devid == to) {
-                    space.taken.push((at, group.length));
+                    space.taken.push((at, placed.stripe_len));
                 }
             }
         }
@@ -1219,11 +1219,13 @@ impl Filesystem {
         Inode::parse(&data, ino)
     }
 
-    /// Allocate a single, DUP, RAID1, RAID1C3 or RAID1C4 chunk of `length`
-    /// logical bytes and `flags`, with its empty block group, in one
-    /// committed transaction, and return its logical address. DUP takes two
-    /// stripes on one device, a RAID1 profile one on each of as many
-    /// devices as it keeps copies.
+    /// Allocate a single, DUP, RAID1, RAID1C3, RAID1C4, RAID10, RAID5 or
+    /// RAID6 chunk of at least `length` logical bytes and `flags`, with its
+    /// empty block group, in one committed transaction, and return its
+    /// logical address. DUP takes two stripes on one device, a RAID1
+    /// profile one on each of as many devices as it keeps copies, and a
+    /// striped one a stripe on each of as many devices as have room
+    /// ([`choose_striped`]).
     fn allocate_chunk(&mut self, flags: u64, length: u64) -> Result<u64> {
         // A seed may have a device item and abundant physical space;
         // only a device this mount can write may supply a new stripe.
@@ -1266,7 +1268,11 @@ impl Filesystem {
 
         let extents = self.dev_extents()?;
         let spaces = self.device_spaces(&candidates, &extents)?;
-        let stripes = place_chunk(&spaces, flags, length)?
+        let Placement {
+            stripes,
+            stripe_len,
+            length,
+        } = place_chunk(&spaces, flags, length)?
             .ok_or_else(|| no_room(&candidates, length, stripe_copies(flags)))?;
         let chunk_tree_uuid = extents
             .first()
@@ -1281,7 +1287,7 @@ impl Filesystem {
         let mut uuids = BTreeMap::new();
         for (&devid, &count) in &taking {
             let (key, mut item) = self.dev_item(devid)?;
-            let used = length
+            let used = stripe_len
                 .checked_mul(count)
                 .and_then(|allocated| le64(&item, DEV_ITEM_BYTES_USED).checked_add(allocated))
                 .ok_or_else(|| {
@@ -1331,7 +1337,7 @@ impl Filesystem {
                         key_type: DEV_EXTENT_KEY,
                         offset: physical,
                     },
-                    data: dev_extent_item(logical, length, chunk_tree_uuid),
+                    data: dev_extent_item(logical, stripe_len, chunk_tree_uuid),
                 }),
             ));
         }
@@ -2097,37 +2103,89 @@ fn stripe_copies(flags: u64) -> Result<usize> {
     stripe_copies_of(ChunkProfile::from_type(flags)?)
 }
 
-/// How many stripes a new chunk of `profile` has: one for each copy.
+/// How many stripes a new chunk of `profile` has at least: one for each
+/// copy, and for the striped profiles the fewest devices they are made
+/// over -- four for RAID10, as `btrfs check` accepts it, two for RAID5 and
+/// three for RAID6.
 fn stripe_copies_of(profile: ChunkProfile) -> Result<usize> {
     match profile {
         ChunkProfile::Single => Ok(1),
-        ChunkProfile::Dup | ChunkProfile::Raid1 => Ok(2),
-        ChunkProfile::Raid1c3 => Ok(3),
-        ChunkProfile::Raid1c4 => Ok(4),
+        ChunkProfile::Dup | ChunkProfile::Raid1 | ChunkProfile::Raid5 => Ok(2),
+        ChunkProfile::Raid1c3 | ChunkProfile::Raid6 => Ok(3),
+        ChunkProfile::Raid1c4 | ChunkProfile::Raid10 => Ok(4),
         other => Err(Error::UnsupportedFeature(format!(
-            "allocating a {} chunk is not implemented; only single, dup, raid1, raid1c3 \
-             and raid1c4 are",
+            "allocating a {} chunk is not implemented; only single, dup, raid1, raid1c3, \
+             raid1c4, raid10, raid5 and raid6 are",
             other.name()
         ))),
     }
 }
 
-/// Where the stripes of a chunk of `flags` and `length` logical bytes go,
-/// each `(devid, physical offset)`: single and DUP stripes together on one
-/// device ([`choose_placement`]), the copies of a RAID1 profile each on a
-/// device of its own ([`choose_mirrors`]). `None` when `devices` lack room.
-fn place_chunk(
-    devices: &[DeviceSpace],
-    flags: u64,
+/// Where a new chunk's stripes go, and how large it and they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Placement {
+    /// Each stripe's `(devid, physical offset)`, in the chunk item's order.
+    stripes: Vec<(u64, u64)>,
+    /// How many bytes each stripe takes on its device.
+    stripe_len: u64,
+    /// The chunk's logical length: what was asked for, or for a striped
+    /// profile rounded up to whole elements on every data stripe.
     length: u64,
-) -> Result<Option<Vec<(u64, u64)>>> {
+}
+
+/// Where the stripes of a chunk of `flags` and at least `length` logical
+/// bytes go: single and DUP stripes together on one device
+/// ([`choose_placement`]), the copies of a RAID1 profile each on a device
+/// of its own ([`choose_mirrors`]), and a RAID10, RAID5 or RAID6 chunk
+/// over every device with room ([`choose_striped`]). `None` when `devices`
+/// lack room.
+fn place_chunk(devices: &[DeviceSpace], flags: u64, length: u64) -> Result<Option<Placement>> {
     let profile = ChunkProfile::from_type(flags)?;
     let copies = stripe_copies_of(profile)?;
+    let whole = |stripes| Placement {
+        stripes,
+        stripe_len: length,
+        length,
+    };
     Ok(match profile {
         ChunkProfile::Single | ChunkProfile::Dup => choose_placement(devices, length, copies)
-            .map(|(devid, stripes)| stripes.into_iter().map(|at| (devid, at)).collect()),
-        _ => choose_mirrors(devices, length, copies),
+            .map(|(devid, stripes)| whole(stripes.into_iter().map(|at| (devid, at)).collect())),
+        ChunkProfile::Raid10 => choose_striped(devices, length, copies, 2, 0),
+        ChunkProfile::Raid5 => choose_striped(devices, length, copies, 1, 1),
+        ChunkProfile::Raid6 => choose_striped(devices, length, copies, 1, 2),
+        _ => choose_mirrors(devices, length, copies).map(whole),
     })
+}
+
+/// A striped chunk of at least `length` bytes: one stripe on each of as
+/// many devices with room as it can have, as the kernel spreads one, and
+/// no fewer than `fewest`. A RAID10 chunk (`sub_stripes` 2) takes an even
+/// number, each pair of stripes the two copies of one data stripe; a
+/// parity chunk keeps `parity` stripes of P (and Q) besides its data. Each
+/// stripe is the length over the data stripes, rounded up to whole 64 KiB
+/// elements, so the chunk is the same size on every device and holds
+/// `length` at least.
+fn choose_striped(
+    devices: &[DeviceSpace],
+    length: u64,
+    fewest: usize,
+    sub_stripes: usize,
+    parity: usize,
+) -> Option<Placement> {
+    let mut count = devices.len() / sub_stripes * sub_stripes;
+    while count >= fewest {
+        let data = (count / sub_stripes - parity) as u64;
+        let stripe_len = length.div_ceil(data).next_multiple_of(DEFAULT_STRIPE_LEN);
+        if let Some(stripes) = choose_mirrors(devices, stripe_len, count) {
+            return Some(Placement {
+                stripes,
+                stripe_len,
+                length: stripe_len * data,
+            });
+        }
+        count -= sub_stripes;
+    }
+    None
 }
 
 /// One stripe of `length` bytes on each of `copies` different devices: of
@@ -2200,6 +2258,8 @@ fn chunk_item(
     sectorsize: u32,
     stripes: &[(u64, u64, [u8; 16])],
 ) -> Vec<u8> {
+    // RAID10 mirrors each data stripe on a pair of devices.
+    let sub_stripes: u16 = if flags & bg::RAID10 != 0 { 2 } else { 1 };
     let mut out = Vec::with_capacity(48 + 32 * stripes.len());
     out.extend_from_slice(&length.to_le_bytes());
     out.extend_from_slice(&objectid::EXTENT_TREE.to_le_bytes()); // owner
@@ -2209,7 +2269,7 @@ fn chunk_item(
     out.extend_from_slice(&(DEFAULT_STRIPE_LEN as u32).to_le_bytes()); // io_width
     out.extend_from_slice(&sectorsize.to_le_bytes());
     out.extend_from_slice(&(stripes.len() as u16).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // sub_stripes
+    out.extend_from_slice(&sub_stripes.to_le_bytes());
     for (devid, physical, uuid) in stripes {
         out.extend_from_slice(&devid.to_le_bytes());
         out.extend_from_slice(&physical.to_le_bytes());
@@ -2359,7 +2419,7 @@ mod tests {
         let chosen = |flags, len: u64| {
             place_chunk(&devices, bg::DATA | flags, len * MIB)
                 .unwrap()
-                .map(|stripes| stripes.iter().map(|&(id, _)| id).collect::<Vec<_>>())
+                .map(|p| p.stripes.iter().map(|&(id, _)| id).collect::<Vec<_>>())
         };
         // The most unallocated first, and the first listed of a tie.
         assert_eq!(chosen(bg::RAID1, 8), Some(vec![2, 3]));
@@ -2370,6 +2430,78 @@ mod tests {
         // DUP still keeps both copies on one device.
         assert_eq!(chosen(bg::DUP, 8), Some(vec![2, 2]));
         assert!(place_chunk(&devices, bg::DATA | bg::RAID0, MIB).is_err());
+    }
+
+    #[test]
+    fn a_striped_or_parity_chunk_spreads_over_every_device_with_room() {
+        let device = |devid, total: u64, used: u64| DeviceSpace {
+            devid,
+            total: total * MIB,
+            taken: vec![(MIB, used * MIB)],
+        };
+        let devices = [
+            device(1, 64, 32),
+            device(2, 128, 32),
+            device(3, 128, 32),
+            device(4, 96, 32),
+            device(5, 80, 32),
+        ];
+        let placed = |devices: &[DeviceSpace], flags, len: u64| {
+            place_chunk(devices, bg::DATA | flags, len * MIB)
+                .unwrap()
+                .map(|p| {
+                    (
+                        p.stripe_len / MIB,
+                        p.length / MIB,
+                        p.stripes.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+                    )
+                })
+        };
+        // RAID10 takes an even number of devices, at least four, two copies
+        // of each half; the most unallocated first.
+        assert_eq!(
+            placed(&devices, bg::RAID10, 8),
+            Some((4, 8, vec![2, 3, 4, 5]))
+        );
+        assert_eq!(placed(&devices[..3], bg::RAID10, 8), None);
+        // RAID5 keeps one element of parity, RAID6 two, across all five.
+        assert_eq!(
+            placed(&devices, bg::RAID5, 8),
+            Some((2, 8, vec![2, 3, 4, 5, 1]))
+        );
+        assert_eq!(
+            placed(&devices, bg::RAID6, 9),
+            Some((3, 9, vec![2, 3, 4, 5, 1]))
+        );
+        assert_eq!(placed(&devices[..1], bg::RAID5, 8), None);
+        assert_eq!(placed(&devices[..2], bg::RAID6, 8), None);
+        // A length that does not divide is rounded up to whole 64 KiB
+        // elements on every data stripe, so the chunk holds at least it.
+        let p = place_chunk(&devices[1..4], bg::DATA | bg::RAID5, 3 * MIB)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.stripe_len, 3 * MIB / 2);
+        assert_eq!(p.length, 3 * MIB);
+        let p = place_chunk(&devices[1..], bg::DATA | bg::RAID5, MIB)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.stripe_len, 6 * 64 * 1024);
+        assert_eq!(p.length, 18 * 64 * 1024);
+        // A shrunk device set still keeps the profile, with fewer stripes.
+        let item = chunk_item(
+            p.length,
+            bg::DATA | bg::RAID10,
+            4096,
+            &[
+                (1, MIB, [1; 16]),
+                (2, MIB, [2; 16]),
+                (3, MIB, [3; 16]),
+                (4, MIB, [4; 16]),
+            ],
+        );
+        let chunk = Chunk::parse(1 << 30, &item).expect("the RAID10 item parses");
+        assert_eq!(chunk.sub_stripes, 2);
+        assert_eq!(chunk.num_mirrors(), 2);
     }
 
     #[test]
