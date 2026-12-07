@@ -54,10 +54,11 @@ for path in workflows.glob("*.yml"):
         continue
     for job in read(path)["jobs"].values():
         consumers.extend(box_steps(job.get("steps", [])))
-# Eight restores: the six VM jobs after the duplicate guest suite went away,
-# the guest smoke's own, and the cold fixtures build in fixtures-cache.yml,
-# so its weekly rebuild downloads no image of the box.
-assert len(consumers) == 8, len(consumers)
+# Seven restores: the five VM jobs in ci.yml (hole-prealloc, fixtures, test,
+# test-kernel-new and the guest smoke), the dirty-log producer, and the cold
+# fixtures build in fixtures-cache.yml, which downloads no image of the box.
+# The tag keeps none of its own: release.yml calls ci.yml.
+assert len(consumers) == 7, len(consumers)
 for step in consumers:
     assert step["uses"].startswith("actions/cache/restore@"), step
     assert step["with"]["key"] == "${{ steps.vm-host.outputs.box-cache-key }}", step

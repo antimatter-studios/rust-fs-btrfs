@@ -83,14 +83,20 @@ name: CI
 
 on:
   push:
+    # A TAG IS TESTED ONCE, BY release.yml CALLING THIS WORKFLOW (below).
+    # It used to trigger here as well, and the tag ran the whole gate twice:
+    # once on its own, once from the release workflow's copy of it.
     branches: [main]
-    tags: ['v*']
   # EVERY pull request, whatever its base. A stack of pull requests is based
   # on each other's branches, and a filter on `main` gave every one but the
   # bottom no run at all -- which a merge queue then reads as nothing
   # failing.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  # THE RELEASE RUNS THIS WORKFLOW, not a second copy of the tests: a tag
+  # calls it from release.yml, so the gate that ships a version is the gate
+  # that passed on the branch, and nothing in the release can drift from it.
+  workflow_call:
   # Main merges through a merge queue: each group of queued pull requests is
   # tested on a temporary branch, main plus the group in order, and the
   # queue reads `ci-ok` only from a workflow that triggers here. That run,
