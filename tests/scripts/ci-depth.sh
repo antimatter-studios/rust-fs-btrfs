@@ -17,6 +17,20 @@ events = doc.get("on", doc.get(True))
 assert {"pull_request", "merge_group", "workflow_dispatch"} <= set(events)
 assert not (events.get("pull_request") or {}).get("branches"), "all stack bases need PR checks"
 jobs = doc["jobs"]
+# Every job carries the draft guard: true on every event but a draft pull
+# request's own push, which is not a change being judged. What the job's
+# condition says beyond it is what these checks read.
+DRAFT_GUARD = ("github.event_name != 'pull_request' "
+               "|| !github.event.pull_request.draft")
+def without_guard(condition):
+    if condition is None:
+        return None
+    if condition == DRAFT_GUARD:
+        return None
+    prefix = f"({DRAFT_GUARD}) && ("
+    if condition.startswith(prefix) and condition.endswith(")"):
+        return condition[len(prefix):-1]
+    return condition
 planner = next(s for s in jobs["changes"]["steps"] if s.get("id") == "c")["run"]
 aggregate = next(s for s in jobs["ci-ok"]["steps"] if "NEEDS" in s.get("env", {}))
 full = set(json.loads(aggregate["env"]["FULL_JOBS"]))
@@ -26,7 +40,7 @@ assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 # Derive every intentionally skipped job from the dependency graph. A new
 # full job must be declared, and a quick job must never receive an exemption.
 expected = {n for n, j in jobs.items()
-            if j.get("if") == "needs.changes.outputs.code == 'true'"}
+            if without_guard(j.get("if")) == "needs.changes.outputs.code == 'true'"}
 while True:
     expanded = set(expected)
     for name, job in jobs.items():

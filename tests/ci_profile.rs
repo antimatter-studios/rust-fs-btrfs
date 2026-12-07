@@ -609,6 +609,10 @@ struct Job {
     /// The job's key under `jobs:`, such as `unit`.
     id: String,
     keys: Vec<String>,
+    /// The job's `if:`, if it has one, as text. A bare `false` is YAML's
+    /// boolean rather than a string, and it arrives here as its text, so a
+    /// disabled job is never mistaken for an unconditional one.
+    condition: Option<String>,
     steps: Vec<Step>,
 }
 
@@ -713,6 +717,14 @@ fn parse_workflow(text: &str) -> Workflow {
             jobs.push(Job {
                 id: id.as_str().unwrap_or_default().to_string(),
                 keys: keys_of(body),
+                condition: field(body, "if").map(|condition| {
+                    condition.as_str().map(str::to_string).unwrap_or_else(|| {
+                        condition
+                            .as_bool()
+                            .map(|b| b.to_string())
+                            .unwrap_or_default()
+                    })
+                }),
                 steps,
             });
         }
@@ -780,6 +792,37 @@ fn not_a_pull_request_gate(workflow: &str) -> Option<String> {
 /// Keys whose presence on a step or job means its result does not gate.
 const NON_GATING_KEYS: [&str; 2] = ["if", "continue-on-error"];
 
+/// The draft guard every job carries: true on every event but a draft pull
+/// request's own push, which is not a change being judged. It decides
+/// whether a runner is allocated, not whether the result is read.
+const DRAFT_GUARD: &str = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+
+/// `condition` with the draft guard in front taken off. Every job in the
+/// workflow writes it that way, and `scripts/check-ready-ci-gate.sh`
+/// strips the same text back off before handing the file to
+/// rust-fs-core's checker.
+fn without_draft_guard(condition: &str) -> &str {
+    if condition == DRAFT_GUARD {
+        return "";
+    }
+    let prefix = format!("({DRAFT_GUARD}) && (");
+    condition
+        .strip_prefix(prefix.as_str())
+        .and_then(|c| c.strip_suffix(')'))
+        .unwrap_or(condition)
+}
+
+/// Whether a job's result gates a pull request: no `continue-on-error`,
+/// and no `if:` but the draft guard. A job that may not run at all still
+/// cannot gate.
+fn job_gates(job: &Job) -> bool {
+    if job.keys.iter().any(|k| k == "continue-on-error") {
+        return false;
+    }
+    !job.keys.iter().any(|k| k == "if")
+        || without_draft_guard(job.condition.as_deref().unwrap_or_default()).is_empty()
+}
+
 /// Walk a workflow's steps and collect what `select` finds in each
 /// `run:`.
 ///
@@ -808,7 +851,7 @@ fn scan_steps(workflow: &str, gating: bool, select: fn(&str) -> Vec<String>) -> 
 
     let mut out = Vec::new();
     for job in &wf.jobs {
-        if gating && carries_a_non_gating_key(&job.keys) {
+        if gating && !job_gates(job) {
             continue;
         }
         for step in &job.steps {
@@ -841,11 +884,7 @@ fn gating_jobs(workflow: &str) -> Vec<String> {
     }
     wf.jobs
         .iter()
-        .filter(|job| {
-            !job.keys
-                .iter()
-                .any(|k| NON_GATING_KEYS.contains(&k.as_str()))
-        })
+        .filter(|job| job_gates(job))
         .map(|job| job.id.clone())
         .collect()
 }
