@@ -178,6 +178,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   unit-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: changes
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -188,6 +189,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   unit:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: unit (no tools, no fixtures)
     needs: [changes, unit-gate]
     runs-on: ${{ needs.unit-gate.outputs.runner }}
@@ -291,6 +293,7 @@ jobs:
           retention-days: 7
 
   hole-prealloc-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: changes
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -304,6 +307,7 @@ jobs:
   # write from a hole into preallocation (#774, #779), which a quick run would
   # otherwise leave to the merge queue.
   hole-prealloc:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: hole into preallocation (Linux kernel oracle)
     needs: [changes, hole-prealloc-gate]
     runs-on: ${{ needs.hole-prealloc-gate.outputs.runner }}
@@ -392,8 +396,8 @@ jobs:
           retention-days: 7
 
   fixtures-gate:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -403,9 +407,9 @@ jobs:
         run: runner-gate pick linux-x64-kvm
 
   fixtures:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     name: fixtures (harness VM, x86_64 KVM)
     needs: [changes, fixtures-gate]
-    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.fixtures-gate.outputs.runner }}
     timeout-minutes: 180
     defaults:
@@ -512,6 +516,7 @@ jobs:
           retention-days: 7
 
   test-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: fixtures
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -522,6 +527,7 @@ jobs:
         run: runner-gate pick linux-x64-kvm
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: test (x86_64, oracles and kernel in the VM)
     needs: [fixtures, test-gate]
     runs-on: ${{ needs.test-gate.outputs.runner }}
@@ -711,6 +717,7 @@ jobs:
           retention-days: 7
 
   test-arm64-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: fixtures
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -721,6 +728,7 @@ jobs:
         run: runner-gate pick linux-arm64
 
   test-arm64:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: test (aarch64, no KVM on this runner)
     needs: [fixtures, test-arm64-gate]
     runs-on: ${{ needs.test-arm64-gate.outputs.runner }}
@@ -812,8 +820,8 @@ jobs:
           retention-days: 7
 
   test-kernel-new-gate:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -825,9 +833,9 @@ jobs:
   # The suites in tests/kernel_new/ need a 6.7 or later kernel (#455, #818),
   # so they boot the Debian 13 guest. They make their own volumes.
   test-kernel-new:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     name: test (newer kernel, Debian 13 guest)
     needs: [changes, test-kernel-new-gate]
-    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-kernel-new-gate.outputs.runner }}
     timeout-minutes: 60
     defaults:
@@ -903,8 +911,8 @@ jobs:
           retention-days: 7
 
   guest-smoke-gate:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -919,9 +927,9 @@ jobs:
   # still works, for a developer on a Mac whose `chore test` goes through
   # the guest.
   guest-smoke:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     name: guest smoke (the guest boots and the guest tooling answers)
     needs: [changes, guest-smoke-gate]
-    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.guest-smoke-gate.outputs.runner }}
     timeout-minutes: 30
     defaults:
@@ -974,6 +982,7 @@ jobs:
           retention-days: 7
 
   cli-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: [fixtures, changes]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -984,6 +993,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   cli:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: cli (the installed tools, on PATH)
     needs: [fixtures, changes, cli-gate]
     runs-on: ${{ needs.cli-gate.outputs.runner }}
@@ -1059,6 +1069,7 @@ jobs:
           retention-days: 7
 
   semver-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: changes
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -1086,6 +1097,7 @@ jobs:
   # Every result is named in the output, so the run page says which leg
   # failed without opening it.
   semver:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # `chore check:semver`: this tree's public API against the newest
     # version on crates.io, refusing a break the version in Cargo.toml does
     # not declare. Why, and what it cannot see, is at the top of
@@ -1123,8 +1135,8 @@ jobs:
         run: chore check:semver
 
   ci-ok-gate:
-    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver]
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -1134,8 +1146,8 @@ jobs:
         run: runner-gate pick linux-x64
 
   ci-ok:
-    name: ci-ok
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    name: ci-ok
     needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, guest-smoke-gate, guest-smoke, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
