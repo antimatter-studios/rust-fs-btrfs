@@ -24,138 +24,47 @@ env:
   FS_CORE_REF: v0.5.1
 
 jobs:
-  test-gate:
+  verify-tag-gate:
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
       - id: pick
-        run: runner-gate pick linux-x64-kvm
+        run: runner-gate pick linux-x64
 
-  test:
-    name: test
-    needs: test-gate
-    runs-on: ${{ needs.test-gate.outputs.runner }}
-    timeout-minutes: 180
-    defaults:
-      run:
-        shell: bash
+  # Cheap and release-specific: a tag that disagrees with Cargo.toml would
+  # publish a version nobody asked for, and a version number taken by
+  # mistake cannot be reclaimed.
+  verify-tag:
+    needs: verify-tag-gate
+    name: verify tag matches Cargo.toml
+    runs-on: ${{ needs.verify-tag-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v5
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
-
-      - name: install chore
-        run: scripts/ci-install-chore.sh
-
-      - name: chore siblings
-        run: chore siblings
-
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.95.0
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: verify tag matches Cargo.toml version
+          persist-credentials: false
+      - name: Compare the tag against the manifest
+        shell: bash
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME#v}"
-          crate_ver=$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"(.*)"/\1/')
-          if [ "$tag" != "$crate_ver" ]; then
-            echo "tag $tag does not match Cargo.toml version $crate_ver" >&2
+          version="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = //; s/"//g')"
+          if [ "$tag" != "$version" ]; then
+            echo "tag v$tag does not match Cargo.toml version $version" >&2
             exit 1
           fi
+          echo "tag and Cargo.toml agree on $version"
 
-      # THE RELEASE GATE IS THE SAME GATE, through the same tasks. It
-      # used to install btrfs-progs on the runner and build the fixtures
-      # there; both now happen inside the fs-linux-test-harness VM, so a
-      # tag is checked against exactly the tooling a pull request was,
-      # rather than against whatever this runner image ships. See the
-      # test contract at the top of chores.yml.
-      - name: Upstream virtiofsd 1.14.0
-        # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
-        # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
-        # The tag must match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
-        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+  # THE WHOLE BRANCH GATE, UNMODIFIED. The tag's tree has already passed
+  # this workflow on main, so the release re-test is the one definition
+  # rather than a copy of the test steps that can grade less than it.
+  gate:
+    name: branch gate
+    uses: ./.github/workflows/ci.yml
 
-      - name: Restore the Vagrant box
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
-
-      # What the HOST needs, which is NOT btrfs-progs: ripgrep for the
-      # script tests, and the VM the oracle tools live in.
-      - name: chore tools
-        run: chore tools
-
-      # Without the fixtures the oracles have nothing to compare against,
-      # and they FAIL rather than skip — so a tag cannot ship on the
-      # strength of self-consistency alone, which is what the old
-      # arrangement allowed.
-      - name: chore fixtures
-        run: chore fixtures
-
-      - name: chore lint
-        run: chore lint
-
-      - name: chore test
-        run: chore test
-
-
-      # THE TIER LOGS OUTLIVE THE RUNNER, as in every ci.yml job that runs
-      # a tier. tier.sh prints one verdict line naming tmp/logs/<tier>.log
-      # and no tail, so without this a failed release keeps nothing but a
-      # line count and an exit status (#255). `if: always()` because the
-      # failed run is the one the log is wanted for. Pinned by SHA, as
-      # every action a release runs should be; the major is ci.yml's.
-      # tests/release_attestation.rs refuses a release.yml without it.
-      - name: Keep the tier logs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: logs-${{ github.job }}
-          path: tmp/logs/
-          if-no-files-found: error
-          retention-days: 7
-
-  # THE COMMAND-LINE TOOLS, AS A DOWNLOADABLE PREFIX. The CLI rides the
-  # library's release, at the same version: one tag, one CHANGELOG, and no
-  # binary that could wrap a library other than the one it was tagged with.
-  #
-  # Packaged, attested and attached by rust-fs-core's reusable release-cli
-  # workflow, the family's one copy (this repository's own package-cli
-  # matrix, attest-and-attach job and ../rust-fs-core/scripts/package-cli.sh drifted from
-  # the others', #251). It builds `--features cli --bin rust-fs-btrfs`
-  # natively on darwin-arm64 and linux-x86_64, runs
-  # `../rust-fs-core/scripts/package-cli.sh`, which lays the tarball out as the install
-  # prefix [package.metadata.package-cli] in Cargo.toml declares and checks
-  # it, and then attests both tarballs and attaches them to the release
-  # `publish` made, from the one job of its own that holds write grants.
-  # The tarballs keep their names, rust-fs-btrfs-<version>-<platform>.tar.gz,
-  # and their layout. The `cli` job in ci.yml runs the same packaging on
-  # every pull request, so a release is not the first time it is put
-  # together.
-  #
-  # The checks are now named `cli / package the tools (<platform>)` and
-  # `cli / attest and attach the tools`. The attestation is signed by the
-  # called workflow, so a download is checked with
-  #
-  #   gh attestation verify <tarball> --repo antimatter-studios/rust-fs-btrfs \
-  #       --signer-workflow antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml
-  #
-  # `with:` cannot read `env`, so core-ref repeats FS_CORE_REF above;
-  # tests/ci_profile.rs holds the two, and Cargo.toml's pin, to one version.
-  # The toolchain is rust-toolchain.toml's, so the release binary is built
-  # by the compiler the branch gate checked.
   cli:
-    needs: [test, publish]
+    needs: [verify-tag, gate, publish]
     permissions:
       contents: write
       id-token: write
@@ -166,7 +75,7 @@ jobs:
       toolchain: 1.95.0
 
   publish-gate:
-    needs: test
+    needs: [verify-tag, gate]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -177,7 +86,7 @@ jobs:
 
   publish:
     name: publish to crates.io
-    needs: [test, publish-gate]
+    needs: [verify-tag, gate, publish-gate]
     runs-on: ${{ needs.publish-gate.outputs.runner }}
     environment: release
     # The only job with any write grant, because it is the only one that

@@ -308,7 +308,7 @@ fn release_cli_gaps(yaml: &str, pin: &str, toolchain: &str) -> Vec<String> {
             ));
         }
         let needs = needs_of(job);
-        for after in ["test", "publish"] {
+        for after in ["gate", "publish"] {
             if !needs.iter().any(|n| n == after) {
                 gaps.push(format!("job {name} does not wait for `{after}`"));
             }
@@ -437,8 +437,9 @@ fn the_release_cli_reader_discriminates() {
     let good = format!(
         "permissions:\n  contents: read\n\
          jobs:\n  test:\n    steps:\n      - run: cargo test\n\
-         \x20 publish:\n    needs: test\n    steps:\n      - run: cargo publish\n\
-         \x20 cli:\n    needs: [test, publish]\n\
+         \x20 gate:\n    needs: test\n    uses: ./.github/workflows/ci.yml\n\
+         \x20 publish:\n    needs: gate\n    steps:\n      - run: cargo publish\n\
+         \x20 cli:\n    needs: [gate, publish]\n\
          \x20   permissions:\n      contents: write\n      id-token: write\n      attestations: write\n\
          \x20   uses: {CORE_RELEASE_CLI}{sha} # v0.2.23\n\
          \x20   with:\n      core-ref: v0.2.23\n      toolchain: 1.95.0\n"
@@ -458,12 +459,12 @@ fn the_release_cli_reader_discriminates() {
     );
     expect(good.replace(sha, "v0.2.23"), "pin a full commit SHA");
     expect(
-        good.replace("[test, publish]", "test"),
+        good.replace("[gate, publish]", "gate"),
         "does not wait for `publish`",
     );
     expect(
-        good.replace("[test, publish]", "publish"),
-        "does not wait for `test`",
+        good.replace("[gate, publish]", "publish"),
+        "does not wait for `gate`",
     );
     for grant in GRANTS {
         expect(
@@ -712,7 +713,14 @@ fn tier_log_gaps(yaml: &str, major: &str) -> Vec<String> {
             ));
         }
     }
-    if tier_jobs == 0 {
+    // A workflow that re-tests by calling ci.yml uploads the logs there:
+    // the called job is this workflow's test job, and it keeps them.
+    let reuses_ci = jobs.iter().any(|(_, job)| {
+        job.as_mapping_get("uses")
+            .and_then(Yaml::as_str)
+            .is_some_and(|u| u == "./.github/workflows/ci.yml")
+    });
+    if tier_jobs == 0 && !reuses_ci {
         gaps.push("no job in the workflow runs `chore test`".to_owned());
     }
     gaps

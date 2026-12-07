@@ -42,7 +42,7 @@ affected = {
     },
     "dirtylog-fixtures.yml": {"dirtylog": default},
     "fuzz.yml": {"fuzz": default},
-    "release.yml": {"test": default, "publish": default},
+    "release.yml": {"publish": default},
 }
 
 def command(packages):
@@ -110,7 +110,7 @@ for path in sorted(workflows.glob("*.y*ml")):
                 errors.append(f"{path.name}:{job}: package setup must use {helper}")
 if errors:
     sys.exit("\n".join(errors))
-assert steps == 16, steps
+assert steps == 15, steps
 print(f"ok {steps} workflow steps use {helper} with the escalation the runner needs")
 PY
 

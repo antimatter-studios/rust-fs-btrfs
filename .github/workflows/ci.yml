@@ -95,6 +95,9 @@ on:
   # tested on a temporary branch, main plus the group in order, and the
   # queue reads `ci-ok` only from a workflow that triggers here. That run,
   # not "branches must be up to date", is what keeps main to trees CI ran.
+  # Callable so the release workflow runs THIS gate rather than keeping a
+  # copy of the test steps: the tag's tree has already passed it on main.
+  workflow_call:
   merge_group:
   # Explicit full-suite evidence for an oracle regression before it is queued.
   workflow_dispatch:
