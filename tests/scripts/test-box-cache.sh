@@ -54,9 +54,10 @@ for path in workflows.glob("*.yml"):
         continue
     for job in read(path)["jobs"].values():
         consumers.extend(box_steps(job.get("steps", [])))
-# Seven restores: the six VM jobs after the duplicate guest suite went away,
-# plus the guest smoke's own.
-assert len(consumers) == 7, len(consumers)
+# Eight restores: the six VM jobs after the duplicate guest suite went away,
+# the guest smoke's own, and the cold fixtures build in fixtures-cache.yml,
+# so its weekly rebuild downloads no image of the box.
+assert len(consumers) == 8, len(consumers)
 for step in consumers:
     assert step["uses"].startswith("actions/cache/restore@"), step
     assert step["with"]["key"] == "${{ steps.vm-host.outputs.box-cache-key }}", step
