@@ -39,6 +39,11 @@ test-disks/[0-9]*/
 test-disks/test-run/
 !test-disks/.gitkeep
 
+# The packed fixtures (scripts/fixtures-pack.sh), saved once by main and
+# restored by every attempt and branch that has the same key.
+fixtures.tar.gz
+fixtures.sha256
+
 # Test scratch. Every image a test writes lives here, because the oracle
 # tools run in the guest, which sees this repository and nothing else of
 # the host (tests/support/src/lib.rs). The tier logs live here too.

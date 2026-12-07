@@ -1,0 +1,165 @@
+name: Fixtures on main
+
+# The fixtures main's recipes make, saved where every merge queue branch can read
+# them. Runs each week, and when something that decides what they hold changed,
+# and builds only what is not saved yet (scripts/fixtures-key.sh). The week is in
+# the key, so this is what picks up an input no key can see: a newer btrfs-progs
+# in Debian, or a newer compression library.
+on:
+  push:
+    branches: [main]
+    paths:
+      - test-disks/build-fixtures.sh
+      - test-disks/guest-build-images.sh
+      - scripts/vm-setup.sh
+      - scripts/fixtures-key.sh
+      - scripts/fixtures-pack.sh
+      - fs-linux-test-harness.toml
+      - chores.yml
+      - .github/workflows/fixtures-main.yml
+  # The week is in the key: a new one is made before the week's first queue run.
+  schedule:
+    - cron: '5 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fixtures-main
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CHORE_VERSION: "0.11.0"
+  # Every apt call goes through one script, with the escalation this
+  # runner needs; the step-level guard decides where to run it.
+  CI_APT_WRAPPER: sudo
+  # The Ryzen job has 4096 MiB. The harness reserves 2048 MiB for the
+  # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
+  FLTH_SHARED_MEMORY: 1664M
+  FLTH_SHARED_CPUS: "4"
+
+jobs:
+  gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  # The same steps as ci.yml's fixtures job, less its artifact upload: what
+  # one builds, the other saves, and a damage found in either is built again
+  # rather than kept.
+  fixtures:
+    name: fixtures for main
+    needs: gate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ needs.gate.outputs.runner }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      # GENERATED ONCE, THEN USED AGAIN, on every runner: the images are the
+      # same while what makes them is (scripts/fixtures-key.sh). A merge queue
+      # branch reads what main saved (fixtures-main.yml), never what another
+      # queue branch saved.
+      - name: The key of the fixtures
+        id: key
+        # The harness follows a moving tag: the key holds the commit it named
+        # now, and `chore siblings` later in this job checks out that commit.
+        run: |
+          set -euo pipefail
+          sha="$(scripts/fixtures-key.sh --harness-sha)"
+          echo "LINUX_HARNESS_SHA=$sha" >> "$GITHUB_ENV"
+          echo "key=$(LINUX_HARNESS_SHA="$sha" scripts/fixtures-key.sh)" >> "$GITHUB_OUTPUT"
+      - name: Fixtures built before
+        id: before
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            fixtures.tar.gz
+            fixtures.sha256
+          key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
+      # Every file against its sum, and the whole list: anything else is built
+      # here. Only the exact key is used again: the week in it is what makes a
+      # rebuild happen even though every input this key can see is unchanged.
+      - name: They are whole
+        id: whole
+        run: |
+          set -uo pipefail
+          good=false
+          if [ "${{ steps.before.outputs.cache-hit }}" = true ]; then
+            if scripts/fixtures-pack.sh unpack; then
+              good=true
+            else
+              echo "::warning::the saved fixtures are not whole; building them. Remove the damaged save: gh cache delete fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}"
+              rm -f fixtures.tar.gz fixtures.sha256
+              git clean -fdxq test-disks
+            fi
+          fi
+          echo "fixtures used again: $good (${{ steps.key.outputs.key }})"
+          echo "good=$good" >> "$GITHUB_OUTPUT"
+      # Not guarded by the cache: it installs nothing when the image already
+      # has the packages, and a warm run needs them for nothing but its own
+      # package check.
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
+      - name: Install chore
+        if: steps.whole.outputs.good != 'true'
+        run: scripts/ci-install-chore.sh
+      - name: chore siblings
+        if: steps.whole.outputs.good != 'true'
+        run: chore siblings
+      - name: Upstream virtiofsd 1.14.0
+        if: steps.whole.outputs.good != 'true'
+        # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
+        # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
+        # The tag must match LINUX_HARNESS_REF in chores.yml.
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
+      - name: KVM, QEMU and Vagrant
+        if: steps.whole.outputs.good != 'true'
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Restore the Vagrant box
+        if: steps.whole.outputs.good != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: chore fixtures
+        if: steps.whole.outputs.good != 'true'
+        run: chore fixtures
+      # TARRED, AND `--sparse` IS NOT OPTIONAL. These images total about
+      # ten gigabytes of address space and a few hundred megabytes of
+      # actual data: two 2 GiB populated filesystems, ten 400 MiB
+      # geometries, four 600 MiB compressing mounts. actions/cache and
+      # upload-artifact store files, not extents, so they would read and
+      # write every hole as zeroes. `scripts/fixtures-pack.sh` skips the
+      # holes on the way in, and the consumers below restore them on the
+      # way out.
+      - name: Pack the fixtures
+        if: steps.whole.outputs.good != 'true'
+        run: scripts/fixtures-pack.sh pack
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
+      - name: Keep them for the other attempts and branches
+        if: steps.whole.outputs.good != 'true' && steps.before.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            fixtures.tar.gz
+            fixtures.sha256
+          key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
