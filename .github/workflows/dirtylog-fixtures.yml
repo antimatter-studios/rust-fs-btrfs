@@ -18,7 +18,6 @@ permissions:
   contents: read
 
 env:
-  CHORE_VERSION: "0.11.0"
   # Every apt call goes through one script, with the escalation this
   # runner needs; the step-level guard decides where to run it.
   CI_APT_WRAPPER: sudo
@@ -53,7 +52,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Upstream virtiofsd 1.14.0

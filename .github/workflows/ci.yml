@@ -122,7 +122,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CHORE_VERSION: "0.11.0"
   # Every apt call goes through one script, with the escalation this
   # runner needs; the step-level guard decides where to run it.
   CI_APT_WRAPPER: sudo
@@ -165,7 +164,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Classify the change
@@ -208,10 +208,11 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        # Pinned (CHORE_VERSION) and checked against the release's
-        # checksums: the siblings, the tools and the tests all come
-        # through it.
-        run: scripts/ci-install-chore.sh
+        # The newest release, checksum-verified by core's action: the
+        # siblings, the tools and the tests all come through it. chores.yml
+        # holds chore_min_version as the floor, not a pin.
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         # rust-fs-core (the family scripts) and fs-linux-test-harness, at
         # the refs pinned in chores.yml.
@@ -330,7 +331,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Install Rust
@@ -455,8 +457,8 @@ jobs:
           key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
           restore-keys: fixtures-${{ runner.os }}-${{ runner.arch }}-
       - name: Install chore
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows' && (steps.cache.outputs.cache-hit != 'true')
       - name: chore siblings
         if: steps.cache.outputs.cache-hit != 'true'
         run: chore siblings
@@ -560,7 +562,8 @@ jobs:
       - name: Free disk at the start
         run: df -h .
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Install Rust
@@ -748,7 +751,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Install Rust
@@ -856,7 +860,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Install Rust
@@ -950,7 +955,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Upstream virtiofsd 1.14.0
@@ -1013,7 +1019,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: Install Rust
@@ -1125,7 +1132,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
+        if: runner.os != 'Windows'
       - name: chore siblings
         # rust-fs-core, whose semver-check.sh the task runs in place.
         run: chore siblings
