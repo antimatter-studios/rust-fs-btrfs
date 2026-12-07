@@ -24,6 +24,9 @@
 //! release asset; no other job, and not the workflow as a whole, may
 //! hold any of those grants.
 //!
+//! The tests a tag runs are ci.yml's, called back through
+//! `workflow_call`; no copy of them is kept here ([`release_gate_gaps`]).
+//!
 //! The command-line tools' tarballs are packaged, attested and attached
 //! by rust-fs-core's reusable release-cli workflow, which this one calls
 //! at a pinned commit; no copy of it is kept here ([`release_cli_gaps`]).
@@ -233,6 +236,17 @@ fn attests_tarballs(job: &Yaml) -> bool {
     attest_step(job).is_some_and(|(_, _, subject)| subject.contains(".tar.gz"))
 }
 
+/// The branch gate, called from release.yml so a tag runs the one
+/// definition of the tests rather than a copy of them.
+const BRANCH_GATE: &str = "./.github/workflows/ci.yml";
+
+/// Whether a job is a call to the branch gate, ci.yml.
+fn calls_branch_gate(job: &Yaml) -> bool {
+    job.as_mapping_get("uses")
+        .and_then(Yaml::as_str)
+        .is_some_and(|u| u.trim() == BRANCH_GATE)
+}
+
 /// The reusable workflow that packages, attests and attaches the tools'
 /// tarballs for every repository in the family, up to its `@`.
 const CORE_RELEASE_CLI: &str = "antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@";
@@ -308,10 +322,21 @@ fn release_cli_gaps(yaml: &str, pin: &str, toolchain: &str) -> Vec<String> {
             ));
         }
         let needs = needs_of(job);
-        for after in ["test", "publish"] {
-            if !needs.iter().any(|n| n == after) {
-                gaps.push(format!("job {name} does not wait for `{after}`"));
-            }
+        // The tests are wherever they run: a job that runs `chore test`
+        // itself, or the call to the branch gate that is their one
+        // definition.
+        let tests: Vec<String> = jobs
+            .iter()
+            .filter(|(_, other)| {
+                calls_branch_gate(other) || steps_of(other).iter().any(|s| runs(s, "chore test"))
+            })
+            .map(|(other, _)| other.as_str().unwrap_or("?").to_owned())
+            .collect();
+        if !needs.iter().any(|n| tests.contains(n)) {
+            gaps.push(format!("job {name} does not wait for the tests"));
+        }
+        if !needs.iter().any(|n| n == "publish") {
+            gaps.push(format!("job {name} does not wait for `publish`"));
         }
         let granted = write_grants(job.as_mapping_get("permissions"));
         for grant in GRANTS {
@@ -346,6 +371,67 @@ fn release_cli_gaps(yaml: &str, pin: &str, toolchain: &str) -> Vec<String> {
         gaps.push(format!(
             "{calls} jobs call {CORE_RELEASE_CLI}<sha>; the tarballs need exactly one"
         ));
+    }
+    gaps
+}
+
+/// Whether the workflow `yaml` can be called, which is what makes
+/// `uses: ./.github/workflows/ci.yml` a workflow call rather than an error.
+fn declares_workflow_call(yaml: &str) -> bool {
+    let doc = load(yaml);
+    let Some(on) = doc.as_mapping_get("on") else {
+        return false;
+    };
+    if let Some(mapping) = on.as_mapping() {
+        return mapping
+            .iter()
+            .any(|(key, _)| key.as_str() == Some("workflow_call"));
+    }
+    on.as_sequence()
+        .is_some_and(|events| events.iter().any(|e| e.as_str() == Some("workflow_call")))
+}
+
+/// Everything wrong with a release workflow that keeps its own copy of the
+/// branch gate's tests, or calls it at all; empty when nothing is.
+///
+/// A tag's tree has already passed on main, and a copy of the test steps
+/// here had drifted from that gate before -- it lost the fixtures and the
+/// guest the oracle tools live in -- while still reporting green. So the
+/// tests are ci.yml's, called once, and this workflow runs no tier, lint or
+/// fixture task of its own.
+fn release_gate_gaps(yaml: &str, ci: &str) -> Vec<String> {
+    let doc = load(yaml);
+    let jobs = doc
+        .as_mapping_get("jobs")
+        .and_then(Yaml::as_mapping)
+        .expect("the workflow has jobs");
+    let mut gaps = Vec::new();
+    let calls = jobs
+        .iter()
+        .filter(|(_, job)| calls_branch_gate(job))
+        .count();
+    if calls != 1 {
+        gaps.push(format!(
+            "{calls} jobs call {BRANCH_GATE}; the tests need exactly one"
+        ));
+    }
+    if !declares_workflow_call(ci) {
+        gaps.push(format!(
+            "{BRANCH_GATE} is called but ci.yml does not declare `workflow_call`, so the \
+             call fails rather than running the gate"
+        ));
+    }
+    for (name, job) in jobs {
+        let name = name.as_str().unwrap_or("?");
+        for step in steps_of(job) {
+            for task in ["chore test", "chore lint", "chore fixtures", "chore tools"] {
+                if runs(step, task) {
+                    gaps.push(format!(
+                        "job {name} runs `{task}` itself, a copy of what {BRANCH_GATE} runs"
+                    ));
+                }
+            }
+        }
     }
     gaps
 }
@@ -396,6 +482,56 @@ fn the_release_workflow_ships_the_tarballs_through_cores_release_cli() {
     );
 }
 
+/// The tag runs the branch gate, not a copy of it.
+#[test]
+fn the_release_gate_is_the_branch_gate() {
+    let ci = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"),
+    )
+    .expect("read ci.yml");
+    let gaps = release_gate_gaps(&workflow(), &ci);
+    assert!(
+        gaps.is_empty(),
+        "{WORKFLOW} must run the tests by calling ci.yml, and keep no copy of them: {gaps:#?}"
+    );
+}
+
+/// The release-gate reader answers for the shapes it is meant to catch.
+#[test]
+fn the_release_gate_reader_discriminates() {
+    let ci = "on:\n  workflow_call:\n";
+    let good = "jobs:\n  gate:\n    uses: ./.github/workflows/ci.yml\n";
+    let gaps = |yaml: &str| release_gate_gaps(yaml, ci);
+    assert_eq!(gaps(good), Vec::<String>::new(), "{good}");
+    let expect = |yaml: &str, ci: &str, want: &str| {
+        let found = release_gate_gaps(yaml, ci);
+        assert!(
+            found.iter().any(|g| g.contains(want)),
+            "expected a gap mentioning {want:?}, got {found:#?} for\n{yaml}"
+        );
+    };
+    expect(
+        "jobs:\n  test:\n    steps:\n      - run: chore test\n",
+        ci,
+        "runs `chore test` itself",
+    );
+    expect(
+        "jobs:\n  test:\n    steps:\n      - run: chore lint\n",
+        ci,
+        "the tests need exactly one",
+    );
+    expect(
+        "jobs:\n  gate:\n    uses: ./.github/workflows/ci.yml\n  again:\n    uses: ./.github/workflows/ci.yml\n",
+        ci,
+        "the tests need exactly one",
+    );
+    expect(
+        good,
+        "on:\n  push: {}\n",
+        "does not declare `workflow_call`",
+    );
+}
+
 /// The copies the reusable workflow replaced are gone, and nothing a run
 /// reads calls them.
 #[test]
@@ -436,7 +572,7 @@ fn the_release_cli_reader_discriminates() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let good = format!(
         "permissions:\n  contents: read\n\
-         jobs:\n  test:\n    steps:\n      - run: cargo test\n\
+         jobs:\n  test:\n    steps:\n      - run: chore test\n\
          \x20 publish:\n    needs: test\n    steps:\n      - run: cargo publish\n\
          \x20 cli:\n    needs: [test, publish]\n\
          \x20   permissions:\n      contents: write\n      id-token: write\n      attestations: write\n\
@@ -463,7 +599,7 @@ fn the_release_cli_reader_discriminates() {
     );
     expect(
         good.replace("[test, publish]", "publish"),
-        "does not wait for `test`",
+        "does not wait for the tests",
     );
     for grant in GRANTS {
         expect(
@@ -643,8 +779,15 @@ fn tier_log_gaps(yaml: &str, major: &str) -> Vec<String> {
         .expect("the workflow has jobs");
     let mut gaps = Vec::new();
     let mut tier_jobs = 0;
+    let mut gate_calls = 0;
     for (name, job) in jobs {
         let name = name.as_str().unwrap_or("?");
+        // Called back, ci.yml runs the tier and uploads its logs; there is
+        // nothing here to keep.
+        if calls_branch_gate(job) {
+            gate_calls += 1;
+            continue;
+        }
         let steps = steps_of(job);
         let Some(tier_at) = steps.iter().position(|s| runs(s, "chore test")) else {
             continue;
@@ -712,8 +855,8 @@ fn tier_log_gaps(yaml: &str, major: &str) -> Vec<String> {
             ));
         }
     }
-    if tier_jobs == 0 {
-        gaps.push("no job in the workflow runs `chore test`".to_owned());
+    if tier_jobs == 0 && gate_calls == 0 {
+        gaps.push("no job in the workflow runs `chore test` or calls the branch gate".to_owned());
     }
     gaps
 }
