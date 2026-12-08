@@ -27,7 +27,7 @@
 set -euo pipefail
 
 # Raise this to ask for a new build when no input changed.
-GENERATION=1
+GENERATION=2
 
 die() {
     echo "fixtures-key: $*" >&2
