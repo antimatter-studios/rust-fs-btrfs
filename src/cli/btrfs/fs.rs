@@ -2711,10 +2711,17 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
             show(path)
         )));
     }
-    if (data.len() as u64) < inode.size {
+    if (data.len() as u64) != inode.size {
+        // The library can now grow a nodatacow file (#900), but `fs.btrfs
+        // write` is documented as an existing file at the same length, so the
+        // refusal is this command's, not the library's.
+        let why = if (data.len() as u64) < inode.size {
+            "write keeps a file's length, and truncate makes it shorter"
+        } else {
+            "writing past it would grow the file, which this command does not cover yet"
+        };
         return Err(CliError::refused(format!(
-            "{}: {} bytes on stdin for a {}-byte file; write keeps a file's length, \
-             and truncate makes it shorter",
+            "{}: {} bytes on stdin for a {}-byte file; {why}",
             show(path),
             data.len(),
             inode.size
