@@ -1101,10 +1101,8 @@ fn a_write_round_trips_through_the_abi() {
     unsafe { fs_btrfs_umount(fs) };
 }
 
-/// Writing past the end of a copy-on-write file needs an allocation, and
-/// must say so as unsupported rather than as a bad argument. A `nodatacow`
-/// file is written in place and grows (#900), so this is the ordinary file
-/// beside it.
+/// Writing past the end needs an allocation, and must say so as
+/// unsupported rather than as a bad argument.
 #[test]
 fn writing_past_the_end_is_enotsup() {
     let copy = WritableCopy::new("btrfscapi-pastend.img");
@@ -1113,7 +1111,7 @@ fn writing_past_the_end_is_enotsup() {
     let n = unsafe {
         fs_btrfs_write_file(
             fs,
-            cstr(COW_PATH).as_ptr(),
+            cstr(INPLACE_PATH).as_ptr(),
             data.as_ptr().cast::<c_void>(),
             1 << 30,
             data.len() as u64,

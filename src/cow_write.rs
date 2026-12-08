@@ -602,6 +602,17 @@ impl Filesystem {
         let end = offset
             .checked_add(data.len() as u64)
             .ok_or_else(|| Error::UnsupportedFeature("write range overflows".into()))?;
+        // A file cannot be bigger than the volume it lies in: the kernel's
+        // extend allocates and fails for want of space when it runs out
+        // (`btrfs_cont_expand`), so a write whose end is past the volume
+        // is refused before anything is allocated.
+        if end > self.sb.total_bytes {
+            return Err(Error::UnsupportedFeature(format!(
+                "inode {ino}: writing to {end} would grow the file past the volume's {} \
+                 bytes, and the volume has no space for it",
+                self.sb.total_bytes
+            )));
+        }
         // A write that grows the file plans the sectors past its last
         // extent as a hole is (#432). One that starts past the end leaves a
         // gap, and the kernel zeroes the rest of the old last sector before
