@@ -1,0 +1,22 @@
+# fs-linux-test-harness consumer config for the Debian 11 guest (kernel 5.10).
+#
+# RESEARCH ONLY, NOT A TEST TIER. Linux commit 339d035424 ("btrfs: only copy
+# dir index keys when logging a directory", first in 5.17) stopped the kernel
+# logging DIR_ITEM keys, so the expected producer of a hashed directory range
+# in a log tree (#817) is a kernel older than 5.17. This guest is the only
+# such kernel the harness pins. .github/workflows/dirtylog-research.yml boots
+# it to run test-disks/research/dirtylog-research.sh and keep what each log
+# tree holds. Its btrfs-progs (5.10) is older than scripts/vm-setup.sh
+# accepts, so it has a setup of its own.
+
+[project]
+name = "rust-fs-btrfs-deb11"
+
+[setup]
+script = "scripts/vm-setup-research.sh"
+
+[share]
+dir = ".vm-share"
+
+[vm]
+guest = "debian-11"
