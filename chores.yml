@@ -317,7 +317,7 @@ vars:
   # pins from crates.io (tests/ci_profile.rs holds them together). Bump
   # the two in lockstep.
   FS_CORE_URL: https://github.com/antimatter-studios/rust-fs-core.git
-  FS_CORE_REF: v0.5.1
+  FS_CORE_REF: v0.5.2
   # The sibling supplies the shared scripts from rust-fs-core #557, where a
   # passing tier warns up to 10% over budget and fails above that.
   FS_CORE_SCRIPTS_REF: e033ec9ced4089707fbba0c38d8b19d2d8ae43f0

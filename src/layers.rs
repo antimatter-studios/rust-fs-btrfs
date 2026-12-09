@@ -165,8 +165,8 @@ fn metadata_of(inode: &Inode) -> Metadata {
     }
 }
 
-/// A source read as a whole into memory, for the strict API given only a
-/// borrowed source.
+/// A source read as a whole into memory, for the deprecated
+/// [`strict_read_all`], which is given only a borrowed source.
 struct Owned(Vec<u8>);
 
 impl BlockRead for Owned {
@@ -186,14 +186,26 @@ impl BlockRead for Owned {
     }
 }
 
+/// A shared source, so the strict API can mount a source it is handed
+/// without copying it.
+struct Shared(Arc<dyn BlockRead>);
+
+impl BlockRead for Shared {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.0.size_bytes()
+    }
+}
+
 /// The strict API over a whole source: the volume opens through the
 /// crate's validating mount, and every directory and file it presents
-/// reads in full. The source is read into memory first, so it is meant for
-/// the small images a conformance run builds.
-pub fn strict_read_all(source: &dyn BlockRead) -> Result<(), LayerError> {
-    let mut bytes = vec![0u8; source.size_bytes() as usize];
-    source.read_at(0, &mut bytes)?;
-    let volume = BtrfsVolume::open(Owned(bytes))?;
+/// reads in full. The source is read where it is, a block at a time, so
+/// an image of any size costs no more memory than the mount's cache.
+pub fn strict_read_source(source: Arc<dyn BlockRead>) -> Result<(), LayerError> {
+    let volume = BtrfsVolume::open(Shared(source))?;
     let mut stack = vec![volume.root()?];
     while let Some(directory) = stack.pop() {
         for entry in volume.read_dir(&directory)? {
@@ -210,6 +222,22 @@ pub fn strict_read_all(source: &dyn BlockRead) -> Result<(), LayerError> {
         }
     }
     Ok(())
+}
+
+/// The strict API over a whole borrowed source, as [`strict_read_source`].
+///
+/// Deprecated: a borrowed source cannot be mounted where it is, so this
+/// reads the whole source into memory first. [`strict_read_source`] takes
+/// an owned handle and reads it in place. This stays, unchanged in what it
+/// accepts and rejects, for one release.
+#[deprecated(
+    since = "0.12.0",
+    note = "use `strict_read_source`, which reads an owned source in place instead of copying it into memory. Kept for one release"
+)]
+pub fn strict_read_all(source: &dyn BlockRead) -> Result<(), LayerError> {
+    let mut bytes = vec![0u8; source.size_bytes() as usize];
+    source.read_at(0, &mut bytes)?;
+    strict_read_source(Arc::new(Owned(bytes)))
 }
 
 /// A file or directory: the tree it is in and its inode number. The root of
