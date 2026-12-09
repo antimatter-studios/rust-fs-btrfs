@@ -11,10 +11,12 @@ name: Dirty-log research
 # research has covered yet.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - test-disks/research/dirtylog-research.sh
       - scripts/vm-setup-research.sh
       - fs-linux-test-harness.debian-11.toml
+      - scripts/ci-ensure-packages.sh
       - .github/workflows/dirtylog-research.yml
   workflow_dispatch:
     inputs:
@@ -27,6 +29,9 @@ permissions:
   contents: read
 
 env:
+  # Every apt call goes through one script, with the escalation this
+  # runner needs; the step-level guard decides where to run it.
+  CI_APT_WRAPPER: sudo
   CHORE_VERSION: "0.11.0"
   FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
@@ -36,6 +41,7 @@ env:
 
 jobs:
   research-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -45,6 +51,7 @@ jobs:
         run: runner-gate pick linux-x64-kvm
 
   research:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: dirty-log research (${{ matrix.guest }})
     needs: research-gate
     runs-on: ${{ needs.research-gate.outputs.runner }}
@@ -62,9 +69,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-build-packages.sh
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+        if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
       - name: The harness with the research guest
@@ -75,7 +83,7 @@ jobs:
           git -C ../fs-linux-test-harness checkout --quiet --detach FETCH_HEAD
           git -C ../fs-linux-test-harness log --oneline -1
       - name: Upstream virtiofsd 1.14.0
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.11.1
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
