@@ -335,13 +335,18 @@ developer on a Mac runs it themselves; `guest-smoke` is what notices the
 in-guest path rotting. `chore test:kernel-new` runs `tests/kernel_new/` on
 the Debian 13 guest, on a Linux host only; `chore test` does not include it.
 
-Pull requests, including every layer of a native `gh stack`, run lint, shell
-guards, unit tests and the API compatibility check. The merge queue runs the
-full fixture, architecture, VM and CLI pipeline on its exact merge tree. Tags
-and `workflow_dispatch` also run the full pipeline; a push to `main` runs the
+A pull request runs the full pipeline when its diff touches anything but
+documentation: `scripts/code-changed.sh` (rust-fs-core's) says `code=false`
+only when every changed path is documentation (`*.md`, `LICENSE*` `.claude/**`),
+so a pull request including every layer of a native `gh stack` that changes
+code runs lint, the fixtures, both architectures, the VM oracles and the CLI.
+A documentation-only pull request runs the quick checks: lint, shell guards,
+unit tests and the API compatibility check. The merge queue runs the full
+fixture, architecture, VM and CLI pipeline on its exact merge tree. Tags and
+`workflow_dispatch` also run the full pipeline; a push to `main` runs the
 quick checks without repeating the queue's oracle work. For an oracle-only
 regression, record the red run on the same branch through manual dispatch or
-the merge queue before pushing its fix. A quick PR pass is not oracle proof.
+the merge queue before pushing its fix. A quick pass is not oracle proof.
 
 ## The oracles, and why they are in a VM
 

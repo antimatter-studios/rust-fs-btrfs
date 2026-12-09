@@ -48,8 +48,10 @@ name: CI
 #                The installed CLI keeps the release profile; Rust test
 #                binaries in the other tiers use [profile.test] without LTO.
 #   ci-ok        the one required check: all quick jobs must succeed on
-#                every event; all full jobs must also succeed in the queue.
-#                Only the listed full jobs may be skipped on quick runs.
+#                every event; all full jobs must also succeed in the queue,
+#                and on a pull request whose diff is not documentation
+#                alone. Only the listed full jobs may be skipped, and only
+#                on a documentation-only run.
 #
 # WHAT THIS REPLACED, AND WHY IT MATTERS MORE HERE THAN ANYWHERE ELSE.
 # The old `kernel-gate` job was a list of fifty-odd steps: it installed
@@ -144,11 +146,17 @@ jobs:
       - id: pick
         run: runner-gate pick linux-x64
 
-  # Pull requests, including every stack layer, run the quick checks. The
-  # merge queue runs the complete suite on the tree it will land. A push to
-  # main does not repeat that expensive run. Tags and manual dispatches run
-  # everything too. The existing `code` output is the full-pipeline decision;
-  # ci-ok accepts only the named full jobs' intentional skips on quick runs.
+  # Does this change need the full pipeline? rust-fs-core's
+  # scripts/code-changed.sh reads the change's paths and says false only
+  # when every one is documentation (`*.md`, `LICENSE*`, `.claude/**`). The
+  # change is the pull request's diff, the merge queue group's (its base_sha
+  # to its head_sha: what the queue is about to land), or a push to main's
+  # (before to after); a tag, a call from the release workflow and a push it
+  # cannot diff run everything. So a pull request whose diff touches anything
+  # but documentation runs the whole pipeline, and only a documentation-only
+  # one skips it. The existing `code` output is that decision; ci-ok accepts
+  # only the named full jobs' intentional skips when, and only when, it is
+  # false.
   changes:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: changes (does this need the full pipeline?)
@@ -173,14 +181,34 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
         run: |
           set -euo pipefail
-          code=true
+          range=
           case "$EVENT" in
-            pull_request) code=false ;;
-            push) [ "$REF" != refs/heads/main ] || code=false ;;
+            pull_request) range="$PR_BASE...$PR_HEAD" ;;
+            merge_group) range="$MQ_BASE...$MQ_HEAD" ;;
+            push)
+              case "$REF" in
+                refs/heads/*)
+                  if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] &&
+                    git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+                    range="$PUSH_BEFORE...$PUSH_AFTER"
+                  fi ;;
+              esac ;;
           esac
-          echo "full pipeline: $code ($EVENT $REF)"
+          if [ -n "$range" ]; then
+            git diff --name-only "$range" | tee changed.txt
+            code="$(bash ../rust-fs-core/scripts/code-changed.sh < changed.txt)"
+          else
+            code=true
+          fi
+          echo "code=$code ($EVENT${range:+ $range})"
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   unit-gate:
