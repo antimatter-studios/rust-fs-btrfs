@@ -41,6 +41,12 @@ jobs:
     env:
       FLTH_VM_GUEST: ${{ matrix.guest }}
     steps:
+      # This repository's scripts only, for the two resource steps. First,
+      # since a checkout at the workspace root clears what is already there.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: antimatter-studios/fs-linux-test-harness
@@ -82,6 +88,7 @@ jobs:
           key: ${{ steps.box.outputs.key }}
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
+      # Every step after the lookup runs only on a miss, this one included.
       - name: Report what the job held
-        if: ${{ !cancelled() }}
+        if: steps.lookup.outputs.cache-hit != 'true' && !cancelled()
         run: bash scripts/report-peak-memory.sh
