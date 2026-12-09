@@ -217,8 +217,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
-      - name: Every dependency is the newest published release
-        run: bash scripts/check-dependencies.sh
+      - name: Install chore
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore dependencies
+        # Every dependency is the newest published release.
+        run: chore dependencies
       - name: Report what the job held
         if: ${{ !cancelled() }}
         run: bash scripts/report-peak-memory.sh

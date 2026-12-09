@@ -2744,13 +2744,16 @@ fn as_version(raw: &str) -> Option<String> {
 ///
 /// A fixed list rather than a walk: the point is that each of these is
 /// known to carry a pin, so one that stops carrying it is a failure
-/// rather than a file the walk no longer visits. `fuzz/Cargo.toml` is
+/// rather than a file the walk no longer visits. `Cargo.toml` is not
+/// here: it names a range (`version = "0"`), so the version this crate is
+/// built against is the one `Cargo.lock` resolves, and
+/// scripts/check-dependencies.sh fails CI when that falls behind a
+/// release. `fuzz/Cargo.toml` is
 /// not here: it reaches `rust-fs-core` only through this crate, so its
 /// pin lives in `fuzz/Cargo.lock` alone. Nor is `fuzz.yml`, which cloned
 /// core beside the checkout while the dependency was a path and has
 /// nothing to clone now that it comes from crates.io.
 const FILES_THAT_PIN_AM_FS_CORE: &[&str] = &[
-    "Cargo.toml",
     "Cargo.lock",
     "fuzz/Cargo.lock",
     "chores.yml",
@@ -2766,7 +2769,7 @@ const FILES_THAT_PIN_AM_FS_CORE: &[&str] = &[
 /// appearing in one of them -- a second clone step, a duplicated
 /// lockfile entry -- is a failure to look at rather than a count that
 /// quietly grew.
-const AM_FS_CORE_DECLARATIONS: usize = 6;
+const AM_FS_CORE_DECLARATIONS: usize = 5;
 
 /// Every file that names the `rust-fs-core` this crate is built against
 /// names the same one.
