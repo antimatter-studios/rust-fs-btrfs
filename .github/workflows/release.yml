@@ -60,8 +60,8 @@ jobs:
   # had lost the fixtures and the guest the oracle tools live in, and a
   # release gate weaker than the branch gate is worse than none, because
   # it still reports green. ci.yml keeps its own tier logs for this run.
-  gate:
-    name: branch gate
+  ci:
+    name: branch CI
     uses: ./.github/workflows/ci.yml
 
   # THE COMMAND-LINE TOOLS, AS A DOWNLOADABLE PREFIX. The CLI rides the
@@ -94,7 +94,7 @@ jobs:
   # The toolchain is rust-toolchain.toml's, so the release binary is built
   # by the compiler the branch gate checked.
   cli:
-    needs: [verify-tag, gate, publish]
+    needs: [verify-tag, ci, publish]
     permissions:
       contents: write
       id-token: write
@@ -105,7 +105,7 @@ jobs:
       toolchain: 1.95.0
 
   publish-gate:
-    needs: [verify-tag, gate]
+    needs: [verify-tag, ci]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -116,7 +116,7 @@ jobs:
 
   publish:
     name: publish to crates.io
-    needs: [verify-tag, gate, publish-gate]
+    needs: [verify-tag, ci, publish-gate]
     runs-on: ${{ needs.publish-gate.outputs.runner }}
     environment: release
     # The only job with any write grant, because it is the only one that
