@@ -63,9 +63,8 @@ jobs:
       - name: The rust-fs-core sibling, at chores.yml's pin
         run: |
           set -euo pipefail
-          ref="$(sed -n 's/^  FS_CORE_REF: *//p' chores.yml)"
-          [ -n "$ref" ] || { echo "::error::no FS_CORE_REF in chores.yml" >&2; exit 1; }
-          git clone --depth 1 --branch "$ref" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq

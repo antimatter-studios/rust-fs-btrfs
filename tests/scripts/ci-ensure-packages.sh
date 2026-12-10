@@ -11,6 +11,14 @@
 # a mirror failure is forgiven. A workflow that reaches for apt-get itself is
 # the drift this test refuses, and so is a step that does not pass its
 # escalation through `--via`, or that runs before the job's core checkout.
+#
+# THE CHECKOUT IS THE OTHER HALF. An in-place call with nothing to run
+# exits 127, and that is what every job that installed a package did on the
+# runner: `chore siblings` was there, but it landed the sibling on a commit
+# from before core had the script. So each job must make that checkout
+# before its install -- with `chore siblings`, or with its own clone -- and
+# a clone must read the sibling's ref from chores.yml rather than name a
+# tag or a commit in the workflow, where it goes stale unread.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -90,14 +98,22 @@ for filename, jobs in affected.items():
                      if step.get("uses", "").startswith("actions/checkout@") and "if" not in step]
         if not checkouts:
             errors.append(f"{filename}:{job}: package setup needs a checkout first")
+        before = definition["steps"][:definition["steps"].index(matching[0])]
+        # The sibling is what makes the in-place call runnable: `chore
+        # siblings` checks core out at chores.yml's ref, and a job that
+        # wants no other sibling clones it itself.
+        siblings = [step for step in before if step.get("run") == "chore siblings"]
+        clones = [step for step in before
+                  if "git clone" in step.get("run", "") and "rust-fs-core" in step.get("run", "")]
+        if not siblings and not clones:
+            errors.append(f"{filename}:{job}: package setup needs the rust-fs-core checkout")
+        for clone in clones:
+            # The ref is the sibling's, read from chores.yml: a tag or a
+            # commit written into the workflow goes stale unread, and
+            # FS_CORE_REF is the crate's release, not the sibling's ref.
+            if "FS_CORE_SCRIPTS_REF" not in clone.get("run", ""):
+                errors.append(f"{filename}:{job}: the sibling clone must read FS_CORE_SCRIPTS_REF from chores.yml")
         if job == "ci-ok":
-            # The script is core's, run in place: this job clones the
-            # sibling before the install, because it checks out nothing
-            # else of core.
-            clones = [step for step in definition["steps"][:definition["steps"].index(matching[0])]
-                      if "git clone" in step.get("run", "") and "rust-fs-core" in step.get("run", "")]
-            if not clones:
-                errors.append(f"{filename}:{job}: package setup needs the rust-fs-core checkout")
             permissions = definition.get("permissions", workflow.get("permissions", {}))
             if not isinstance(permissions, dict) or permissions.get("contents") != "read":
                 errors.append(f"{filename}:{job}: checkout requires contents: read")
@@ -123,7 +139,7 @@ for path in sorted(workflows.glob("*.y*ml")):
 if errors:
     sys.exit("\n".join(errors))
 assert steps == 15, steps
-print(f"ok {steps} workflow steps use {helper} with the escalation the runner needs")
+print(f"ok {steps} workflow steps use {helper}, each after the sibling it reads")
 PY
 
 work="$(mktemp -d)"
