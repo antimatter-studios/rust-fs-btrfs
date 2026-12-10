@@ -9,7 +9,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
-      - scripts/ci-ensure-packages.sh
       - test-disks/guest-build-images.sh
       - .github/workflows/dirtylog-fixtures.yml
   workflow_dispatch:
@@ -48,14 +47,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).

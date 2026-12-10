@@ -58,9 +58,16 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      # THE FUZZ CRATE TAKES rust-fs-core FROM CRATES.IO; this checkout is
+      # only for core's scripts, which this job runs in place.
+      - name: The rust-fs-core sibling, at chores.yml's pin
+        run: |
+          set -euo pipefail
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
 
       # Nightly, not the pin in rust-toolchain.toml. cargo-fuzz needs
       # `-Z sanitizer`, which stable does not have. The explicit

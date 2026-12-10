@@ -1,191 +1,142 @@
 #!/usr/bin/env bash
+# Every workflow installs a package through rust-fs-core's one script, run in
+# place from the sibling checkout and only after that checkout put it there.
 #
-# ci-ensure-packages.sh  every workflow installs its runner's packages through
-#                        scripts/ci-ensure-packages.sh, with the escalation that
-#                        runner needs, and that script installs only what is
-#                        missing
-#
-# The script is rust-fs-core's, copied in like every driver's: one package
-# database check, one apt call and one place a mirror failure is forgiven. A
-# workflow that reaches for apt-get itself is the drift this test refuses, and
-# so is a step that does not pass its escalation through `--via`.
+# The script's own behaviour is rust-fs-core's test, beside the script
+# (tests/scripts/test-ci-ensure-packages.sh there): this repository carries no
+# copy of it any more, and a case here would assert what core already does.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-helper=scripts/ci-ensure-packages.sh
-
-# Every step that installs packages, by workflow and job. The default package
-# list is the one the repository's own ci-ensure-build-packages.sh installed
-# when it was called with no arguments; the unit job's shell guards and ci-ok
-# name their own.
-python3 - "$repo/.github/workflows" "$helper" <<'PY'
-from pathlib import Path
-import re
-import sys
-import yaml
-
-workflows, helper = Path(sys.argv[1]), sys.argv[2]
-default = 'build-essential curl jq'
-affected = {
-    "ci.yml": {
-        "changes": default,
-        "unit": default,
-        "hole-prealloc": default,
-        "fixtures": default,
-        "test": default,
-        "test-arm64": default,
-        "test-kernel-new": default,
-        "guest-smoke": default,
-        "cli": default,
-        "semver": default,
-        "ci-ok": 'jq',
-    },
-    "dirtylog-fixtures.yml": {"dirtylog": default},
-    "fuzz.yml": {"fuzz": default},
-    "release.yml": {"publish": default},
-}
-
-def command(packages):
-    return f'bash {helper} --via "$CI_APT_WRAPPER" {packages}'
-
-errors = []
-steps = 0
-for filename, jobs in affected.items():
-    workflow = yaml.load((workflows / filename).read_text(), Loader=yaml.BaseLoader)
-    env = workflow.get("env") or {}
-    # The escalation itself is the runner's, not this test's: what it
-    # checks is that the workflow names one, and the step decides where.
-    if not env.get("CI_APT_WRAPPER"):
-        errors.append(f"{filename}: env must name the escalation (CI_APT_WRAPPER)")
-    for job, packages in jobs.items():
-        definition = workflow["jobs"][job]
-        # One step per job, except the unit job's shell guards, which
-        # install their own packages beside the C toolchain.
-        installs = [step for step in definition["steps"]
-                    if step.get("run", "").startswith(f"bash {helper}")]
-        expected = command(packages)
-        matching = [step for step in installs if step["run"] == expected]
-        if len(matching) != 1:
-            errors.append(f"{filename}:{job}: expected {expected}")
-            continue
-        steps += 1
-        # The step-level guard is core's: the package database is the
-        # runner image's, so a hosted image installs nothing here. The unit
-        # job's shell guards run everywhere and say so by having no `if`.
-        guard = matching[0].get("if")
-        if guard != "runner.environment == 'self-hosted'" and job != "unit":
-            errors.append(f"{filename}:{job}: the install must keep the self-hosted guard")
-        checkouts = [step for step in definition["steps"][:definition["steps"].index(matching[0])]
-                     if step.get("uses", "").startswith("actions/checkout@") and "if" not in step]
-        if not checkouts:
-            errors.append(f"{filename}:{job}: package setup needs a checkout first")
-        if job == "ci-ok":
-            if not any(
-                checkout.get("with", {}).get("sparse-checkout", "").strip() == helper
-                and checkout["with"].get("sparse-checkout-cone-mode") == "false"
-                for checkout in checkouts
-            ):
-                errors.append(f"{filename}:{job}: sparse checkout must include {helper}")
-            permissions = definition.get("permissions", workflow.get("permissions", {}))
-            if not isinstance(permissions, dict) or permissions.get("contents") != "read":
-                errors.append(f"{filename}:{job}: checkout requires contents: read")
-    if filename == "dirtylog-fixtures.yml":
-        if helper not in workflow["on"]["pull_request"]["paths"]:
-            errors.append(f"{filename}: pull_request paths must include {helper}")
-
-lint = [step for step in yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["unit"]["steps"]
-        if step.get("name") == "Shell guard prerequisites"]
-if len(lint) != 1 or lint[0].get("run") != command("ripgrep python3-yaml procps") or "if" in lint[0]:
-    errors.append(f"ci.yml:unit: the shell guards need ripgrep, python3-yaml and procps from {helper}")
-elif lint:
-    steps += 1
-
-# A workflow that installs beside the script is the drift this test exists
-# for, wherever it is.
-for path in sorted(workflows.glob("*.y*ml")):
-    workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-    for job, definition in workflow["jobs"].items():
-        for step in definition.get("steps", []):
-            if re.search(r"\bapt(?:-get)?\s(?:.*\s)?(?:update|install)\b", step.get("run", "")):
-                errors.append(f"{path.name}:{job}: package setup must use {helper}")
-if errors:
-    sys.exit("\n".join(errors))
-assert steps == 15, steps
-print(f"ok {steps} workflow steps use {helper} with the escalation the runner needs")
-PY
+core="$repo/../rust-fs-core/scripts/ci-ensure-packages.sh"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export PATH="$work:$PATH" CALLS="$work/calls"
 
-cat > "$work/dpkg-query" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-[[ "$1" == -W && "$2" == '-f=${db:Status-Status}' ]] || exit 99
-echo "query $3" >> "$CALLS"
-case "$3" in
-    build-essential) [[ "${METAPACKAGE_MISSING:-}" != yes ]] || exit 1; printf installed ;;
-    libc6-dev) [[ "${LIBC_DEV_MISSING:-}" != yes ]] || exit 1; printf installed ;;
-    gcc|g++|make) printf installed ;;
-    jq) printf '%s' "${JQ_STATUS:-installed}" ;;
-    absent) exit 1 ;;
-    partial) printf unpacked ;;
-    *) printf installed ;;
-esac
-STUB
-cat > "$work/with-privileges" <<'STUB'
-#!/usr/bin/env bash
-exec "$@"
-STUB
-cat > "$work/apt-get" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-echo "apt-get $*" >> "$CALLS"
-[[ "$1 $2" == '-o Acquire::Retries=3' ]] || exit 99
-case "$3" in
-    update) exit "${UPDATE_RESULT:-0}" ;;
-    install)
-        [[ "${DEBIAN_FRONTEND:-}" == noninteractive ]] || exit 99
-        exit "${INSTALL_RESULT:-0}"
-        ;;
-    *) exit 99 ;;
-esac
-STUB
-chmod +x "$work/dpkg-query" "$work/with-privileges" "$work/apt-get"
+fail() { echo "FAIL  $*" >&2; exit 1; }
 
-check() {
-    local expected_status="$1" expected_calls="$2" actual_status=0
-    shift 2
-    : > "$CALLS"
-    bash "$repo/$helper" "$@" 2>"$work/stderr" || actual_status=$?
-    if [[ "$actual_status" != "$expected_status" || "$(cat "$CALLS")" != "$expected_calls" ]]; then
-        printf 'FAIL  package setup for %s returned %s and ran:\n' "$*" "$actual_status" >&2
-        cat "$CALLS" "$work/stderr" >&2
-        exit 1
-    fi
+# Keep workflow installs on core's path as script callers do.
+reaches_apt_directly() {
+    grep -nE 'apt-get .*\b(update|install)\b' "$1"/*.yml || :
+}
+# The caller's own checkout has no such script, so a call that resolves there
+# runs nothing at all.
+copies_in_the_caller() {
+    grep -nE 'run: .*\bbash scripts/ci-ensure-packages\.sh' "$1"/*.yml || :
+}
+# The one call site shape: core's script, in place, with the prefix its
+# caller supplies.
+calls_without_via() {
+    grep -hE 'run: .*\bbash \.\./rust-fs-core/scripts/ci-ensure-packages\.sh' "$1"/*.yml |
+        grep -vE 'ci-ensure-packages\.sh --via ' || :
+}
+# THE CALL COMES AFTER THE CHECKOUT. A call before the sibling exists runs
+# nothing, and the build it makes possible then fails with the package missing.
+call_before_the_checkout() {
+    python3 - "$1" <<'PY'
+import glob
+import os
+import sys
+
+import yaml
+
+problems = []
+for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yml"))):
+    with open(path) as handle:
+        workflow = yaml.safe_load(handle) or {}
+    for name, job in (workflow.get("jobs") or {}).items():
+        steps = (job or {}).get("steps") or []
+        runs = [step.get("run", "") or "" for step in steps]
+        # `chore siblings`, the named clone, or the job's own clone of the
+        # sibling (ci-ok and fuzz read it from chores.yml themselves).
+        checkout = [
+            i for i, (step, run) in enumerate(zip(steps, runs))
+            if run.strip() == "chore siblings"
+            or step.get("name") == "clone rust-fs-core sibling"
+            or ("git clone" in run and "rust-fs-core" in run)
+        ]
+        calls = [
+            i for i, run in enumerate(runs)
+            if "../rust-fs-core/scripts/ci-ensure-packages.sh" in run
+        ]
+        for call in calls:
+            if not checkout or call < min(checkout):
+                problems.append(
+                    f"{os.path.basename(path)} {name}: the package guard runs "
+                    f"before the core checkout"
+                )
+print("\n".join(problems))
+PY
 }
 
-export RUNNER_OS=Linux
-for runner in github-hosted self-hosted; do
-    RUNNER_ENVIRONMENT="$runner" check 0 $'query perl\nquery build-essential' perl build-essential
-    RUNNER_ENVIRONMENT="$runner" check 0 \
-        $'query perl\nquery absent\nquery ripgrep\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' \
-        perl absent ripgrep
-done
-toolchain_queries=$'query build-essential\nquery gcc\nquery g++\nquery make\nquery libc6-dev'
-RUNNER_ENVIRONMENT=github-hosted METAPACKAGE_MISSING=yes check 0 "$toolchain_queries" build-essential
-RUNNER_ENVIRONMENT=self-hosted METAPACKAGE_MISSING=yes LIBC_DEV_MISSING=yes check 0 \
-    "$toolchain_queries"$'\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends build-essential' build-essential
-check 0 $'query absent\nquery partial\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent partial' \
-    --via with-privileges absent partial
-# A source that cannot be reached fails the update, not the job.
-UPDATE_RESULT=100 check 0 $'query absent\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' absent
-grep -q "^::warning::apt-get update failed" "$work/stderr"
-UPDATE_RESULT=100 INSTALL_RESULT=43 check 43 $'query absent\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' absent
-INSTALL_RESULT=43 check 43 $'query partial\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends partial' partial
-# The workflow's package list, split the way the shell splits it: nothing is
-# installed when every one of them is already there.
-check 0 $'query build-essential\nquery curl\nquery jq' build-essential curl jq
-JQ_STATUS=unpacked check 0 $'query jq\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends jq' \
-    --via with-privileges jq
-echo "ok ci-ensure-packages: 12 helper cases and the workflows that call it"
+if [[ -n "$(reaches_apt_directly "$repo/.github/workflows")" ]]; then
+    fail "workflow package setup must use core's scripts/ci-ensure-packages.sh:" \
+        "$(reaches_apt_directly "$repo/.github/workflows")"
+fi
+if [[ -n "$(copies_in_the_caller "$repo/.github/workflows")" ]]; then
+    fail "a workflow runs scripts/ci-ensure-packages.sh from this checkout, which" \
+        "has none: $(copies_in_the_caller "$repo/.github/workflows")"
+fi
+if [[ -n "$(calls_without_via "$repo/.github/workflows")" ]]; then
+    fail "a workflow calls core's package script without --via:" \
+        "$(calls_without_via "$repo/.github/workflows")"
+fi
+before="$(call_before_the_checkout "$repo/.github/workflows")"
+if [[ -n "$before" ]]; then
+    fail "$before"
+fi
+
+# The sibling's copy takes `--via`, which is the shape every call site names.
+# A sibling that is not checked out here leaves the pin unproven rather than
+# failing a developer's run: CI checks it out with `chore siblings` first.
+if [[ -f "$core" ]]; then
+    grep -q -- '--via' "$core" ||
+        fail "the pinned ../rust-fs-core has no scripts/ci-ensure-packages.sh that takes --via"
+else
+    echo "note  ../rust-fs-core is not checked out; the pinned copy is unproven here"
+fi
+
+# A guard that cannot fail is indistinguishable from no guard: the same
+# checks, driven against a copy of the workflows this test breaks.
+mkdir -p "$work/workflows"
+cp "$repo"/.github/workflows/*.yml "$work/workflows/"
+
+sed -i 's/ --via [^ ]*//' "$work/workflows/ci.yml"
+if [[ -z "$(calls_without_via "$work/workflows")" ]]; then
+    fail "the call-site guard passes a copy that calls the script without --via"
+fi
+cp "$repo"/.github/workflows/*.yml "$work/workflows/"
+sed -i 's/\.\.\/rust-fs-core\/scripts\/ci-ensure-packages\.sh/scripts\/ci-ensure-packages.sh/' \
+    "$work/workflows/ci.yml"
+if [[ -z "$(copies_in_the_caller "$work/workflows")" ]]; then
+    fail "the in-place guard passes a copy that runs the caller's own script"
+fi
+cp "$repo"/.github/workflows/*.yml "$work/workflows/"
+sed -i 's/ci-ensure-packages\.sh/apt-get install/' "$work/workflows/ci.yml"
+if [[ -z "$(reaches_apt_directly "$work/workflows")" ]]; then
+    fail "the apt-get guard passes a copy that installs by itself"
+fi
+cp "$repo"/.github/workflows/*.yml "$work/workflows/"
+python3 - "$work/workflows/ci.yml" <<'PY'
+import sys
+
+import yaml
+
+path = sys.argv[1]
+with open(path) as handle:
+    workflow = yaml.safe_load(handle)
+steps = workflow["jobs"]["unit"]["steps"]
+call = next(
+    i for i, step in enumerate(steps)
+    if "../rust-fs-core/scripts/ci-ensure-packages.sh" in (step.get("run") or "")
+)
+# Before the checkout that puts the sibling on disk, where the guard must fail.
+steps.insert(0, steps.pop(call))
+with open(path, "w") as handle:
+    yaml.safe_dump(workflow, handle, sort_keys=False)
+PY
+if [[ -z "$(call_before_the_checkout "$work/workflows")" ]]; then
+    fail "the ordering guard passes a copy that calls the script before the core checkout"
+fi
+
+echo "ci packages: 6 cases passed"

@@ -16,7 +16,6 @@ on:
       - test-disks/research/dirtylog-research.sh
       - scripts/vm-setup-research.sh
       - fs-linux-test-harness.debian-11.toml
-      - scripts/ci-ensure-packages.sh
       - .github/workflows/dirtylog-research.yml
   workflow_dispatch:
     inputs:
@@ -74,14 +73,14 @@ jobs:
       FLTH_CONFIG: ${{ github.workspace }}/fs-linux-test-harness.${{ matrix.guest }}.toml
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: The harness with the research guest
         env:
           REF: ${{ inputs.harness_ref || env.RESEARCH_HARNESS_REF }}

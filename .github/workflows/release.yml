@@ -18,10 +18,13 @@ env:
   # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
   FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
-  # The publish job checks out this tag for packaging. Keep it in sync
-  # with the exact crates.io version in Cargo.toml. The gate gets the
-  # shared test scripts from FS_CORE_SCRIPTS_REF through `chore siblings`
-  # inside ci.yml.
+  # The rust-fs-core release this crate is built against and publishes
+  # with: the release-cli call below repeats it as `core-ref`, because a
+  # reusable workflow's `with:` cannot read `env`, and
+  # tests/ci_profile.rs holds the two to Cargo.toml. The publishing
+  # job's sibling checkout is not this release: it is core's `main`, from
+  # FS_CORE_SCRIPTS_REF in chores.yml, so the package script it runs
+  # exists there.
   FS_CORE_REF: v0.5.2
 
 jobs:
@@ -131,14 +134,19 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
-
+      # THE PACKAGE SCRIPT IS CORE'S, RUN IN PLACE, so this job checks core
+      # out too, at the sibling ref chores.yml sets: `main`, the branch the
+      # script is on, and never a tag or a commit that could predate it.
       - name: clone rust-fs-core sibling
         shell: bash
-        run: git clone --depth 1 --branch "$FS_CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+        run: |
+          set -euo pipefail
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
 
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:
           toolchain: 1.95.0

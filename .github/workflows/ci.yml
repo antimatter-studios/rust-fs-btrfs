@@ -168,14 +168,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Classify the change
         id: c
         env:
@@ -238,9 +238,9 @@ jobs:
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      # NO PACKAGE INSTALL: `chore dependencies` runs cargo update --dry-run,
+      # which reads the registry and compiles nothing, and core's script is
+      # run in place from a checkout this job does not need and does not make.
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -275,9 +275,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         # The newest release, checksum-verified by core's action: the
         # siblings, the tools and the tests all come through it. chores.yml
@@ -288,6 +285,9 @@ jobs:
         # rust-fs-core (the family scripts) and fs-linux-test-harness, at
         # the refs pinned in chores.yml.
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -313,7 +313,7 @@ jobs:
           fi
       - name: Shell guard prerequisites
         # python3-yaml (gate scripts import yaml) and procps (the harness session scripts call ps): absent on the self-hosted image.
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" ripgrep python3-yaml procps
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" ripgrep python3-yaml procps
       - name: chore lint
         run: chore lint
       - name: chore test:scripts
@@ -405,14 +405,14 @@ jobs:
       # Every job has 4 GiB, guest included (#855): sampled from here on.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -506,9 +506,6 @@ jobs:
       # Every job has 4 GiB, guest included (#855): sampled from here on.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: The fixtures key
         # scripts/fixtures-key.sh hashes every input that can change an
         # image: the fixture scripts and their recipe data, the kernel and
@@ -524,14 +521,24 @@ jobs:
         # restore-keys takes the newest older build, which the build below
         # then replaces under the exact key. The images are mostly holes, so
         # only a save or a restore reads them, and both happen on a miss.
+        #
+        # WHAT IS KEPT IS WHAT THE BUILD MAKES, at any depth and in any
+        # sidecar extension. #926 wrote four flat patterns here, and the build
+        # writes 80 of its 186 artefacts into a family directory (dirtylog/,
+        # scrub/, cli/ and the rest) and 16 as `.super` or `.txt`: a hit kept
+        # 90 of them, packed those 90 for every job that downloaded the set,
+        # and #942's aarch64 job named the 96 that were missing. The two
+        # scripts checked in under test-disks/ are excluded, so a prefix hit
+        # cannot restore an older build-fixtures.sh over this tree's, which is
+        # the manifest of what a build makes.
+        # tests/scripts/fixture-cache-keeps-artefacts.sh holds this list to
+        # the builder's own answer.
         id: cache
         uses: actions/cache/restore@v4
         with:
           path: |
-            test-disks/*.img
-            test-disks/*.superdump
-            test-disks/*.manifest
-            test-disks/*.compression
+            test-disks/**
+            !test-disks/*.sh
           key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
           restore-keys: fixtures-${{ runner.os }}-${{ runner.arch }}-
       - name: Install chore
@@ -540,6 +547,11 @@ jobs:
       - name: chore siblings
         if: steps.cache.outputs.cache-hit != 'true'
         run: chore siblings
+      # The build path is the miss: a hit packs the images it restored, with
+      # tar and sha256sum, and needs none of this.
+      - name: Ensure build packages
+        if: steps.cache.outputs.cache-hit != 'true' && runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
@@ -562,14 +574,15 @@ jobs:
       - name: Keep the fixtures
         # ONLY A BUILD SAVES: a hit already has them under this key, and a
         # prefix hit rebuilt them, and they are saved under the new one.
+        # The list is the restore's above, to the line, and it has to be: what
+        # this leaves out is missing from the pack below, which is the only
+        # copy every later job sees.
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            test-disks/*.img
-            test-disks/*.superdump
-            test-disks/*.manifest
-            test-disks/*.compression
+            test-disks/**
+            !test-disks/*.sh
           key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
       # TARRED, AND `--sparse` IS NOT OPTIONAL. These images total about
       # ten gigabytes of address space and a few hundred megabytes of
@@ -632,9 +645,6 @@ jobs:
       # the work volume held.
       - name: Measure what the job writes
         run: scripts/job-writes.sh start
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       # What this runner started with: about one job in fifty gets 14 GB where
       # the rest get 86 GB (#731). The tiers each record what they use after it.
       - name: Free disk at the start
@@ -644,6 +654,9 @@ jobs:
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -825,14 +838,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -934,14 +947,14 @@ jobs:
       # Every job has 4 GiB, guest included (#855): sampled from here on.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -1029,14 +1042,14 @@ jobs:
       # Every job has 4 GiB, guest included (#855): sampled from here on.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Upstream virtiofsd 1.14.0
         # As in the `test` job (#794). The tag must match
         # LINUX_HARNESS_REF in chores.yml.
@@ -1093,14 +1106,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -1206,15 +1219,15 @@ jobs:
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
       - uses: actions/checkout@v4
-      - name: Ensure build packages
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         # rust-fs-core, whose semver-check.sh the task runs in place.
         run: chore siblings
+      - name: Ensure build packages
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -1245,12 +1258,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/ci-ensure-packages.sh
+          sparse-checkout: chores.yml
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      # THE PACKAGE SCRIPT IS CORE'S, RUN IN PLACE, so this job checks core
+      # out too, at the sibling ref chores.yml sets: `main`, the branch the
+      # script this job runs is on, and never a tag or a commit that could
+      # predate it. chores.yml stays the one place the ref and the URL are
+      # written.
+      - name: The rust-fs-core sibling, at chores.yml's pin
+        run: |
+          set -euo pipefail
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" jq
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" jq
       - name: Every job ran and succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}

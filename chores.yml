@@ -320,8 +320,14 @@ vars:
   FS_CORE_URL: https://github.com/antimatter-studios/rust-fs-core.git
   FS_CORE_REF: v0.5.2
   # The sibling supplies the shared scripts from rust-fs-core #557, where a
-  # passing tier warns up to 10% over budget and fails above that.
-  FS_CORE_SCRIPTS_REF: e033ec9ced4089707fbba0c38d8b19d2d8ae43f0
+  # passing tier warns up to 10% over budget and fails above that. It is
+  # `main`, the branch every sibling checkout is on (owner policy), and
+  # never a commit or a tag: a commit written here went stale, and every
+  # workflow runs core's ci-ensure-packages.sh in place from this checkout
+  # to install its runner's packages -- a file main grows and the old
+  # commit did not have, so the sibling it made had nothing to run and the
+  # job exited 127 before its first tool.
+  FS_CORE_SCRIPTS_REF: main
   LINUX_HARNESS_URL: https://github.com/antimatter-studios/fs-linux-test-harness.git
   # v0.5.1: a consumer can choose `[vm] guest = "debian-13"`, whose kernel
   # 6.12 mounts what Debian 12's 6.1 refuses -- a simple-quota volume, to
@@ -1035,10 +1041,14 @@ tasks:
     # By glob, so a test added later needs no edit here -- a guard that
     # has to be registered somewhere else is a guard that gets silently
     # skipped.
+    # The budget takes fixture-cache-keeps-artefacts.sh's six lines and 441
+    # bytes: the guard that keeps the fixtures cache list equal to what the
+    # build names, so a list that loses artefacts fails here rather than in
+    # the jobs that download them (#942).
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 400 21000 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 406 21441 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
