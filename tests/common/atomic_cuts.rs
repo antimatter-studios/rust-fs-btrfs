@@ -184,8 +184,12 @@ pub fn prepared(tag: &str, kind: Old, old: &[u8]) -> ScratchImage {
             fs.write(ino, 0, &old[..half]).unwrap();
             fs.write(ino, half as u64, &old[half..]).unwrap();
             let r = fs.create(dir, b"r", 0o644, 0, 0).unwrap();
-            let len = (old.len() as u64).next_multiple_of(4096);
-            fs.clone_range(ino, 0, r, 0, len).unwrap();
+            // TO THE END, NOT ROUNDED UP: the kernel refuses a clone whose
+            // range runs past the source's end, and `tests/clone_kernel.rs`
+            // records that verdict (`refused("/odd", 0, "/blank", 0, 20000,
+            // ENOTSUP)`, "past the source's end"). A length of 0 is the
+            // whole file, which is what a reflink of a 300000-byte file is.
+            fs.clone_range(ino, 0, r, 0, 0).unwrap();
         }
     }
     image
