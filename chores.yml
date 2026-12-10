@@ -313,9 +313,10 @@ vars:
   # org, and a URL rebuilt from a repo name points at a repository that
   # does not exist for exactly the ones that are not.
   #
-  # FS_CORE_REF must match the exact `rust-fs-core` version Cargo.toml
-  # pins from crates.io (tests/ci_profile.rs holds them together). Bump
-  # the two in lockstep.
+  # FS_CORE_REF must match the `rust-fs-core` version Cargo.lock resolves
+  # from crates.io (tests/ci_profile.rs holds them together). Cargo.toml
+  # names a range, so a `cargo update -p rust-fs-core` moves the lock and
+  # this together.
   FS_CORE_URL: https://github.com/antimatter-studios/rust-fs-core.git
   FS_CORE_REF: v0.5.2
   # The sibling supplies the shared scripts from rust-fs-core #557, where a
@@ -401,6 +402,7 @@ tasks:
         --not-covered "cli packaging: Linux x86_64 release tarball layout"
         lint test:scripts test:unit tools test:hole-prealloc fixtures test
         test:images guest-smoke test:kernel-new test:staged-cli check:semver
+        dependencies
 
   siblings:
     desc: Check out the sibling repos this crate builds and tests against, at their pinned refs
@@ -1173,6 +1175,15 @@ tasks:
     # check, not a suite.
     cmds:
       - '../rust-fs-core/scripts/tier.sh semver semver 40 4000 -- bash ../rust-fs-core/scripts/semver-check.sh'
+
+  dependencies:
+    desc: Fail when Cargo.lock is behind a published release of an internal dependency
+    # CI's are-dependency-updated job runs this. A script and nothing else,
+    # like check:ci-gate: the script says why, and runs without chore. No
+    # `sources:` -- the answer comes from the registry, which moves without
+    # this tree changing.
+    cmds:
+      - bash scripts/check-dependencies.sh
 
   check:ci-gate:
     desc: The one required check stands for every job in ci.yml

@@ -211,6 +211,49 @@ jobs:
           echo "code=$code ($EVENT${range:+ $range})"
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
+  # THE DEPENDENCIES ARE THE NEWEST RELEASE, always (owner policy): a
+  # dependency here is a range, so Cargo.lock is the only place a version is
+  # written, and it can sit behind a published release for weeks with every
+  # test green against it. This job fails, naming each package and both
+  # versions, so the agent reads the log and runs cargo update.
+  are-dependency-updated-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  are-dependency-updated:
+    name: are-dependency-updated
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: are-dependency-updated-gate
+    runs-on: ${{ needs.are-dependency-updated-gate.outputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, memory and disk: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Install chore
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore dependencies
+        # Every dependency is the newest published release.
+        run: chore dependencies
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
+
   unit-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: changes
@@ -282,6 +325,13 @@ jobs:
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[soak]')
         timeout-minutes: 60
         run: scripts/soak-timing-guards.sh
+      # THE LOCKFILE IS THE ONLY PLACE A VERSION IS WRITTEN: a dependency
+      # is a range, so nothing else records which release the tests ran
+      # against, and it can go stale without a test noticing. This fails,
+      # naming the crate and both versions, when Cargo.lock is behind a
+      # published release.
+      - name: Dependencies are the newest published release
+        run: bash scripts/check-dependencies.sh
       - name: chore test:unit
         # The DEBUG profile, which is the point: overflow-checks are on
         # here and off in release, and the task sets
@@ -1178,7 +1228,7 @@ jobs:
 
   ci-ok-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver]
+    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver, are-dependency-updated, are-dependency-updated-gate]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -1190,7 +1240,7 @@ jobs:
   ci-ok:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
     name: ci-ok
-    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, guest-smoke-gate, guest-smoke, cli-gate, cli, semver-gate, semver, ci-ok-gate]
+    needs: [changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, guest-smoke-gate, guest-smoke, cli-gate, cli, semver-gate, semver, ci-ok-gate, are-dependency-updated, are-dependency-updated-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
