@@ -1,6 +1,9 @@
 //! Integration tests share one binary. Keep each suite in its own module
 //! so tier filters and CI floors can still identify it by name.
 
+#[cfg(feature = "cli")]
+#[path = "common/atomic_cuts.rs"]
+mod atomic_cuts;
 mod cli_support;
 #[path = "common/fixture_magic.rs"]
 mod fixture_magic;
@@ -8,6 +11,18 @@ mod fixture_magic;
 mod saves;
 #[path = "common/unsynced.rs"]
 mod unsynced;
+
+// `fs.btrfs write --atomic` as the tool builds it, so its crash cuts can
+// reach the device it writes through (a bin target's own tests are run by
+// no tier). The files are the tool's, not copies.
+#[cfg(feature = "cli")]
+#[allow(dead_code)]
+#[path = "../src/cli/btrfs"]
+mod cli_btrfs {
+    pub mod atomic;
+    pub mod device;
+    pub mod errors;
+}
 
 // Retain source paths used by the test-contract and fixture guards.
 #[path = "."]
@@ -61,6 +76,11 @@ mod suite {
     mod cli_resize_kernel;
     mod cli_stat_kernel;
     mod cli_subvolume;
+    mod cli_write_atomic;
+    #[cfg(feature = "cli")]
+    mod cli_write_atomic_check;
+    #[cfg(feature = "cli")]
+    mod cli_write_atomic_cuts;
     mod cli_write_kernel;
     mod cli_xattr;
     mod cli_xattr_kernel;
