@@ -58,6 +58,13 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # ONE GUEST AT A TIME, because both legs share the runner the gate
+      # picked and each needs 2 GiB of it (1664 MiB of guest and 384 MiB of
+      # QEMU overhead) on top of the 2 GiB the host keeps. Measured on run
+      # 48410928680: the pair started together on a host with 3916 MiB free
+      # and `vm.sh` refused both, "not enough host memory for the shared
+      # guest".
+      max-parallel: 1
       matrix:
         guest: [debian-11, debian-13]
     defaults:
