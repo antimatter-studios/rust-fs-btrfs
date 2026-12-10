@@ -1353,6 +1353,22 @@ jobs:
           set -euo pipefail
           pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
           git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
+      # THE REPORT'S OWN SCRIPTS, in a second checkout. The first one
+      # holds chores.yml for the sibling ref, so the memory report -- this
+      # repository's scripts -- is checked out beside it (run 48516551835's
+      # ci-ok read no report script at all without it).
+      - uses: actions/checkout@v4
+        with:
+          path: report
+          sparse-checkout: |
+            scripts/job-memory.sh
+            scripts/report-peak-memory.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: bash report/scripts/job-memory.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" jq
@@ -1376,4 +1392,4 @@ jobs:
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
         if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+        run: bash report/scripts/report-peak-memory.sh
