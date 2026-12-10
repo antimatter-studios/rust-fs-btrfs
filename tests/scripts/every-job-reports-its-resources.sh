@@ -27,11 +27,14 @@ for path in sorted(glob.glob('.github/workflows/*.yml')):
         if 'uses' in job:
             continue
         steps=job.get('steps') or []
-        # The scripts come from the checkout: without one there is nothing to run.
-        if not any(str(step.get('uses','')).startswith('actions/checkout') for step in steps):
-            continue
-
         text=' '.join(str(step.get('run','')) + ' ' + str(step.get('name','')) for step in steps)
+        # The scripts come from the checkout: without one there is nothing to
+        # run, and a report step there fails at exit 127 in the job that has
+        # no checkout -- run 48516551835's changes-gate did exactly that.
+        if not any(str(step.get('uses','')).startswith('actions/checkout') for step in steps):
+            if 'job-memory.sh start' in text or 'report-peak-memory.sh' in text:
+                bad.append(f'{path} job {name}: reports with no checkout')
+            continue
         if 'job-memory.sh start' not in text:
             bad.append(f'{path} job {name}: no "Sample the memory the job holds" step')
         if 'report-peak-memory.sh' not in text:

@@ -157,11 +157,6 @@ jobs:
   # one skips it. The existing `code` output is that decision; ci-ok accepts
   # only the named full jobs' intentional skips when, and only when, it is
   # false.
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
   changes:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: changes (does this need the full pipeline?)
