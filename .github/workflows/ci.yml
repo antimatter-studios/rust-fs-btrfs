@@ -521,14 +521,24 @@ jobs:
         # restore-keys takes the newest older build, which the build below
         # then replaces under the exact key. The images are mostly holes, so
         # only a save or a restore reads them, and both happen on a miss.
+        #
+        # WHAT IS KEPT IS WHAT THE BUILD MAKES, at any depth and in any
+        # sidecar extension. #926 wrote four flat patterns here, and the build
+        # writes 80 of its 186 artefacts into a family directory (dirtylog/,
+        # scrub/, cli/ and the rest) and 16 as `.super` or `.txt`: a hit kept
+        # 90 of them, packed those 90 for every job that downloaded the set,
+        # and #942's aarch64 job named the 96 that were missing. The two
+        # scripts checked in under test-disks/ are excluded, so a prefix hit
+        # cannot restore an older build-fixtures.sh over this tree's, which is
+        # the manifest of what a build makes.
+        # tests/scripts/fixture-cache-keeps-artefacts.sh holds this list to
+        # the builder's own answer.
         id: cache
         uses: actions/cache/restore@v4
         with:
           path: |
-            test-disks/*.img
-            test-disks/*.superdump
-            test-disks/*.manifest
-            test-disks/*.compression
+            test-disks/**
+            !test-disks/*.sh
           key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
           restore-keys: fixtures-${{ runner.os }}-${{ runner.arch }}-
       - name: Install chore
@@ -564,14 +574,15 @@ jobs:
       - name: Keep the fixtures
         # ONLY A BUILD SAVES: a hit already has them under this key, and a
         # prefix hit rebuilt them, and they are saved under the new one.
+        # The list is the restore's above, to the line, and it has to be: what
+        # this leaves out is missing from the pack below, which is the only
+        # copy every later job sees.
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            test-disks/*.img
-            test-disks/*.superdump
-            test-disks/*.manifest
-            test-disks/*.compression
+            test-disks/**
+            !test-disks/*.sh
           key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
       # TARRED, AND `--sparse` IS NOT OPTIONAL. These images total about
       # ten gigabytes of address space and a few hundred megabytes of

@@ -89,11 +89,14 @@ jobs:
           mkdir -p tmp/logs
           scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Save the fixtures
+        # THE LIST ci.yml's fixtures job restores by, and the same one: every
+        # artefact the build makes, at any depth and in any sidecar extension,
+        # and not the two scripts checked in under test-disks/. A flat list
+        # here would keep part of a build and lose the rest, which is what
+        # #942's 96 missing fixtures were.
         uses: actions/cache/save@v4
         with:
           path: |
-            test-disks/*.img
-            test-disks/*.superdump
-            test-disks/*.manifest
-            test-disks/*.compression
+            test-disks/**
+            !test-disks/*.sh
           key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}

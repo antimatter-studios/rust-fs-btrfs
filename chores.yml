@@ -1041,10 +1041,14 @@ tasks:
     # By glob, so a test added later needs no edit here -- a guard that
     # has to be registered somewhere else is a guard that gets silently
     # skipped.
+    # The budget takes fixture-cache-keeps-artefacts.sh's six lines and 441
+    # bytes: the guard that keeps the fixtures cache list equal to what the
+    # build names, so a list that loses artefacts fails here rather than in
+    # the jobs that download them (#942).
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 400 21000 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 406 21441 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
