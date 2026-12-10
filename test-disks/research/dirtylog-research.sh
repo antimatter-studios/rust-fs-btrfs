@@ -121,7 +121,14 @@ kernel="$(uname -r)"
 # not list in /sys/fs/btrfs/features; a kernel that has them all gets -O extref.
 modprobe btrfs 2>/dev/null || true
 features=extref
-for pair in block-group-tree:block_group_tree raid-stripe-tree:raid_stripe_tree \
+# ONLY A FEATURE THIS MKFS CAN CREATE IS ONE IT CAN BE ASKED TO LEAVE OUT.
+# The pinned static btrfs-progs 7.1 is built -EXPERIMENTAL (its own --version
+# line says so), so raid-stripe-tree is not one of its defaults and
+# `-O ^raid-stripe-tree` is a hard error: measured on run 48437177818,
+# "ERROR: unrecognized filesystem feature '^raid-stripe-tree'". An image it
+# formats carries MIXED_BACKREF, BIG_METADATA, EXTREF, SKINNY_METADATA and
+# NO_HOLES, and no raid-stripe-tree, so there is nothing to turn off.
+for pair in block-group-tree:block_group_tree \
     squota:simple_quota free-space-tree:free_space_tree no-holes:no_holes; do
     [ -e "/sys/fs/btrfs/features/${pair#*:}" ] || features="$features,^${pair%%:*}"
 done
