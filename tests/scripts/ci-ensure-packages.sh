@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 #
 # ci-ensure-packages.sh  every workflow installs its runner's packages through
-#                        scripts/ci-ensure-packages.sh, with the escalation that
-#                        runner needs, and that script installs only what is
+#                        rust-fs-core's scripts/ci-ensure-packages.sh, run in
+#                        place from the sibling checkout, with the escalation
+#                        that runner needs, and it installs only what is
 #                        missing
 #
-# The script is rust-fs-core's, copied in like every driver's: one package
-# database check, one apt call and one place a mirror failure is forgiven. A
-# workflow that reaches for apt-get itself is the drift this test refuses, and
-# so is a step that does not pass its escalation through `--via`.
+# The script is rust-fs-core's and is run in place from `../rust-fs-core`,
+# like every driver's: one package database check, one apt call and one place
+# a mirror failure is forgiven. A workflow that reaches for apt-get itself is
+# the drift this test refuses, and so is a step that does not pass its
+# escalation through `--via`, or that runs before the job's core checkout.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-helper=scripts/ci-ensure-packages.sh
+helper=../rust-fs-core/scripts/ci-ensure-packages.sh
+if [[ ! -f "$repo/$helper" ]]; then
+    echo "not ok $repo/$helper is missing (chore siblings provides it)" >&2
+    exit 1
+fi
 
 # Every step that installs packages, by workflow and job. The default package
 # list is the one the repository's own ci-ensure-build-packages.sh installed
@@ -72,26 +78,32 @@ for filename, jobs in affected.items():
         # The step-level guard is core's: the package database is the
         # runner image's, so a hosted image installs nothing here. The unit
         # job's shell guards run everywhere and say so by having no `if`.
+        # `fixtures` adds its own cache-hit condition: a hit packs the
+        # images it restored and builds nothing.
         guard = matching[0].get("if")
-        if guard != "runner.environment == 'self-hosted'" and job != "unit":
+        expected_guard = {
+            "fixtures": "steps.cache.outputs.cache-hit != 'true' && runner.environment == 'self-hosted'",
+        }.get(job, "runner.environment == 'self-hosted'")
+        if guard != expected_guard and job != "unit":
             errors.append(f"{filename}:{job}: the install must keep the self-hosted guard")
         checkouts = [step for step in definition["steps"][:definition["steps"].index(matching[0])]
                      if step.get("uses", "").startswith("actions/checkout@") and "if" not in step]
         if not checkouts:
             errors.append(f"{filename}:{job}: package setup needs a checkout first")
         if job == "ci-ok":
-            if not any(
-                checkout.get("with", {}).get("sparse-checkout", "").strip() == helper
-                and checkout["with"].get("sparse-checkout-cone-mode") == "false"
-                for checkout in checkouts
-            ):
-                errors.append(f"{filename}:{job}: sparse checkout must include {helper}")
+            # The script is core's, run in place: this job clones the
+            # sibling before the install, because it checks out nothing
+            # else of core.
+            clones = [step for step in definition["steps"][:definition["steps"].index(matching[0])]
+                      if "git clone" in step.get("run", "") and "rust-fs-core" in step.get("run", "")]
+            if not clones:
+                errors.append(f"{filename}:{job}: package setup needs the rust-fs-core checkout")
             permissions = definition.get("permissions", workflow.get("permissions", {}))
             if not isinstance(permissions, dict) or permissions.get("contents") != "read":
                 errors.append(f"{filename}:{job}: checkout requires contents: read")
-    if filename == "dirtylog-fixtures.yml":
-        if helper not in workflow["on"]["pull_request"]["paths"]:
-            errors.append(f"{filename}: pull_request paths must include {helper}")
+    # No path filter for the script: it is core's now, outside this
+    # repository's paths, so a pull request cannot name it here. A change to
+    # the image script still re-runs these jobs.
 
 lint = [step for step in yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["unit"]["steps"]
         if step.get("name") == "Shell guard prerequisites"]
