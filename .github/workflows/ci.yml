@@ -168,6 +168,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
@@ -210,6 +217,11 @@ jobs:
           fi
           echo "code=$code ($EVENT${range:+ $range})"
           echo "code=$code" >> "$GITHUB_OUTPUT"
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   # THE DEPENDENCIES ARE THE NEWEST RELEASE, always (owner policy): a
   # dependency here is a range, so Cargo.lock is the only place a version is
@@ -274,6 +286,11 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@v4
       - name: Install chore
         # The newest release, checksum-verified by core's action: the
@@ -376,6 +393,11 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   hole-prealloc-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -480,6 +502,11 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   fixtures-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -613,6 +640,11 @@ jobs:
             fixtures.sha256
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -815,6 +847,11 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-arm64-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -837,6 +874,11 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@v4
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
@@ -919,6 +961,11 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-kernel-new-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1011,6 +1058,11 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   guest-smoke-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1083,6 +1135,11 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   cli-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -1105,6 +1162,11 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@v4
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
@@ -1171,6 +1233,11 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   semver-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -1219,6 +1286,11 @@ jobs:
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
       - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - uses: actions/checkout@v4
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
@@ -1238,6 +1310,11 @@ jobs:
       - name: chore check:semver
         shell: bash
         run: chore check:semver
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   ci-ok-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
@@ -1271,6 +1348,22 @@ jobs:
           set -euo pipefail
           pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
           git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
+      # THE REPORT'S OWN SCRIPTS, in a second checkout. The first one
+      # holds chores.yml for the sibling ref, so the memory report -- this
+      # repository's scripts -- is checked out beside it (run 48516551835's
+      # ci-ok read no report script at all without it).
+      - uses: actions/checkout@v4
+        with:
+          path: report
+          sparse-checkout: |
+            scripts/job-memory.sh
+            scripts/report-peak-memory.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: bash report/scripts/job-memory.sh start
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" jq
@@ -1290,3 +1383,8 @@ jobs:
             exit 1
           fi
           echo "all required jobs succeeded"
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash report/scripts/report-peak-memory.sh

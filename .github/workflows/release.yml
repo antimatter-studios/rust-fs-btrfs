@@ -46,6 +46,10 @@ jobs:
     runs-on: ${{ needs.verify-tag-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v5
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: compare tag against the manifest
         shell: bash
         run: |
@@ -63,6 +67,11 @@ jobs:
   # had lost the fixtures and the guest the oracle tools live in, and a
   # release gate weaker than the branch gate is worse than none, because
   # it still reports green. ci.yml keeps its own tier logs for this run.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   ci:
     name: branch CI
     uses: ./.github/workflows/ci.yml
@@ -137,6 +146,10 @@ jobs:
       # THE PACKAGE SCRIPT IS CORE'S, RUN IN PLACE, so this job checks core
       # out too, at the sibling ref chores.yml sets: `main`, the branch the
       # script is on, and never a tag or a commit that could predate it.
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: clone rust-fs-core sibling
         shell: bash
         run: |
@@ -254,3 +267,8 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$GITHUB_REF_NAME" target/package/*.crate --clobber
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh

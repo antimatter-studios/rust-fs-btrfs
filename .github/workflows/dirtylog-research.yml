@@ -73,6 +73,10 @@ jobs:
       FLTH_CONFIG: ${{ github.workspace }}/fs-linux-test-harness.${{ matrix.guest }}.toml
     steps:
       - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
@@ -116,3 +120,8 @@ jobs:
           name: dirtylog-research-${{ matrix.guest }}
           path: research-out/
           if-no-files-found: warn
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
