@@ -42,7 +42,11 @@
 //! A partial sector at the range's edge lying in a hole stays a hole, with one
 //! exception the kernel shares: a file's own partial last sector is rewritten
 //! by a preallocation running past it, whatever holds it. Past the size rounded
-//! up to a sector a punch zeros nothing, since nothing reads there.
+//! up to a sector a punch zeros nothing, since nothing reads there. A punch
+//! whose range lies entirely in a hole is no exception either: measured on a
+//! 4 KiB sector image, one punched over [10240, 14336) still leaves a new
+//! 4 KiB extent at 12288, because the kernel zeroes the part of the range in
+//! the end's sector, and no other.
 //!
 //! # What it refuses
 //!
@@ -707,8 +711,35 @@ fn plan_punch(
         .filter(|&(_, stop)| stop > offset)
         .map(|(from, _)| from.max(offset))
         .min()
-        .filter(|&start| start < end)?;
+        .filter(|&start| start < end);
     let rounded = size.next_multiple_of(sector);
+    // A RANGE THAT CUTS NOTHING CAN STILL ZERO ONE SECTOR. Measured: a file
+    // with 4 KiB at 0 and at 32768, punched over [10240, 14336), leaves one
+    // new 4 KiB extent at 12288 — the sector holding the range's end — with
+    // the sector holding its start still a hole. The kernel zeroes the part of
+    // the range in the end's sector, and nothing else.
+    let Some(start) = start else {
+        // THE SECTOR IS THE ONE THE RANGE CROSSES INTO, AND ONLY WHEN IT
+        // CROSSES ONE: measured, [10240,14336) leaves a new 4 KiB extent at
+        // 12288, and [9216,27648) — which spans several whole sectors —
+        // leaves nothing. The range must lie inside one sector boundary.
+        let first = offset - offset % sector;
+        if first != offset
+            && !end.is_multiple_of(sector)
+            && end < rounded
+            && first + sector == end - end % sector
+        {
+            let at = end - end % sector;
+            return Some(PunchPlan {
+                cut: (at, at + sector),
+                rewrites: vec![Rewrite {
+                    sector: at,
+                    zero: (at, end),
+                }],
+            });
+        }
+        return None;
+    };
     let first = start - start % sector;
     if first == (end - 1) - (end - 1) % sector && end - start < sector {
         if start >= rounded {
@@ -727,6 +758,13 @@ fn plan_punch(
     }
     let mut cut = (start.next_multiple_of(sector), end - end % sector);
     let mut rewrites = Vec::new();
+    // EXACTLY ONE SECTOR IS REWRITTEN, measured against the kernel's own
+    // fallocate on a 4 KiB sector image: the sector holding the range's start
+    // when it holds data, and otherwise the one holding its end. The kernel
+    // rewrites the start's sector only when zeroing part of it would otherwise
+    // lose what it holds, so a range starting in a hole leaves that sector a
+    // hole; the end's sector is rewritten whenever the range starts partway
+    // through a sector, or whenever it holds data.
     if first != start && start < rounded {
         rewrites.push(Rewrite {
             sector: first,
@@ -882,6 +920,43 @@ mod tests {
                         zero: (2 * S, 2 * S + 1024),
                     },
                 ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_punch_in_a_hole_rewrites_the_sector_holding_its_end() {
+        // Measured on a 4 KiB sector image: a file with 4 KiB at 0 and at
+        // 32768, punched over [10240, 14336), leaves one new 4 KiB extent
+        // at 12288 — the sector holding the range's end — and the sector
+        // holding its start a hole. Zeroing nothing would leave no plan.
+        let items = vec![data(0, S), data(8 * S, S)];
+        assert_eq!(
+            plan_punch(&items, 10 * S, S, 2 * S + 2048, 3 * S + 2048),
+            Some(PunchPlan {
+                cut: (3 * S, 4 * S),
+                rewrites: vec![Rewrite {
+                    sector: 3 * S,
+                    zero: (3 * S, 3 * S + 2048),
+                }],
+            })
+        );
+        // ONE BOUNDARY, NOT SEVERAL: [9216,27648) spans whole sectors of
+        // the same hole and leaves nothing, which is what the kernel does.
+        assert_eq!(
+            plan_punch(&items, 10 * S, S, 2 * S + 1024, 6 * S + 3072),
+            None
+        );
+        // The same punch without a data extent after it still zeroes the end.
+        let items = vec![data(0, S)];
+        assert_eq!(
+            plan_punch(&items, 10 * S, S, 2 * S + 2048, 3 * S + 2048),
+            Some(PunchPlan {
+                cut: (3 * S, 4 * S),
+                rewrites: vec![Rewrite {
+                    sector: 3 * S,
+                    zero: (3 * S, 3 * S + 2048),
+                }],
             })
         );
     }
