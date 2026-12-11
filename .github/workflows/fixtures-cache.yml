@@ -32,6 +32,10 @@ permissions:
 
 env:
   CI_APT_WRAPPER: sudo
+  # The tier, not a size: the profile supplies the guest's memory and CPUs, and a
+  # workflow states a size only when a suite has outgrown its tier. This job has
+  # 4096 MiB, guest included, and the low tier is the one that fits it.
+  FLTH_RESOURCE_PROFILE: low
 
 concurrency:
   group: fixtures-cache-${{ github.ref }}
