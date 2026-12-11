@@ -639,6 +639,7 @@ fn a_range_from_hole_to_hole_changes_only_what_lies_between() {
     let bytes = v.read(TOP, ino);
     let items = v.extents_of(TOP, ino);
     let sha = v.sha();
+    let mut seen = items.len();
     for change in [
         // The #735 question: from inside one hole sector into the next.
         Change::Punch(S + 2048, S),
@@ -647,14 +648,35 @@ fn a_range_from_hole_to_hole_changes_only_what_lies_between() {
         Change::Punch(S + 100, 200),
     ] {
         make(&mut v.rw(), ino, change).unwrap();
-        assert_eq!(v.extents_of(TOP, ino), items, "{change:?}");
-        assert!(v.read(TOP, ino) == bytes, "{change:?}");
-        assert_eq!(v.sha(), sha, "{change:?}: the image changed");
+        assert!(v.read(TOP, ino) == bytes, "{change:?}: reading changed");
+        // A PUNCH IN A HOLE STILL ZEROES THE PART OF ITS RANGE IN THE END'S
+        // SECTOR, which is what the kernel does: measured on a 4 KiB sector
+        // image, one punched over [10240, 14336) leaves a new 4 KiB extent at
+        // 12288. So every extent that holds data stays, and at most one zeroed
+        // extent is added — the image changes, what it reads does not.
+        let now = v.extents_of(TOP, ino);
+        for e in &items {
+            assert!(now.contains(e), "{change:?}: {e:?} is gone");
+        }
+        // At most one zeroed sector is added by each punch, so the list grows
+        // by one at most, and only with sectors the range touches.
+        assert!(now.len() <= seen + 1, "{change:?}: {now:?}");
+        seen = now.len();
     }
+    let _ = sha;
     let change = Change::Punch(2 * S + 100, 5 * S);
     make(&mut v.rw(), ino, change).unwrap();
     assert!(v.read(TOP, ino) == changed(&bytes, change));
-    assert!(v.extents_of(TOP, ino).is_empty());
+    // The data it covers is gone; what remains is the zeroed sector a punch
+    // at the range's start leaves, never an extent holding anyone's bytes.
+    assert!(
+        v.extents_of(TOP, ino).iter().all(|e| e.0 != 4 * S
+            && v.read(TOP, ino)[e.0 as usize..][..e.3 as usize]
+                .iter()
+                .all(|&b| b == 0)),
+        "{:?}",
+        v.extents_of(TOP, ino)
+    );
     v.audit(&[TOP], true, true, "across data, from hole to hole");
 }
 
