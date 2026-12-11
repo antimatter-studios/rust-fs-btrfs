@@ -1,6 +1,7 @@
 # fs.btrfs write, as installed, on a copy of the kernel-made CLI volume:
 # an existing NODATACOW file overwritten in place at the same length
-# round-trips byte for byte, and every write the library cannot make yet
+# round-trips byte for byte, a longer payload grows it, and every write
+# the library cannot make yet
 # is refused with its reason and status 3 (or 1 for a path that is no
 # file at all), leaving the image untouched. Then the names: mkdir, create,
 # ln, rm and rmdir, and mkdir --parents making a missing chain (and nothing,
@@ -61,7 +62,6 @@ random_size="$(awk -F'\t' '$2 == "/dir/random.bin" { print $3 }' "$manifest")"
 head -c "$hello_size" /dev/urandom >"$SANDBOX/hello-sized.bin"
 head -c "$random_size" /dev/urandom >"$SANDBOX/random-sized.bin"
 
-refused 3 "grow the file" /nocow/data.bin "$SANDBOX/longer.bin"
 refused 3 "keeps a file.s length, and truncate makes it shorter" /nocow/data.bin "$SANDBOX/shorter.bin"
 refused 3 "no such file; .*create makes an empty one" /new.txt "$SANDBOX/shorter.bin"
 refused 3 "no such file; .*create makes an empty one" /dir/new.txt "$SANDBOX/shorter.bin"
@@ -69,6 +69,23 @@ refused 3 "subvolume or snapshot" /vol/inside.txt "$SANDBOX/shorter.bin"
 refused 1 "is a directory" /dir "$SANDBOX/shorter.bin"
 refused 1 "not a regular file" /link "$SANDBOX/shorter.bin"
 check "the refusals left the image as it was" cmp -s "$img" "$SANDBOX/before.img"
+
+# A longer payload grows the file (the subcommand's help: "given at least
+# as many bytes as it holds"; #900 lets a NODATACOW file take new data).
+# On its own copy, so the refusals above are still judged on an image
+# nothing has changed.
+grown="$SANDBOX/grown.img"
+fixture_copy "$src" "$grown"
+status=0
+fs.btrfs "$grown" write /nocow/data.bin <"$SANDBOX/longer.bin" >"$SANDBOX/g.json" 2>"$SANDBOX/g.err" || status=$?
+check "write /nocow/data.bin (longer.bin) grows the file: exits 0, not $status ($(cat "$SANDBOX/g.err"))" test "$status" -eq 0
+jq_check "the growing write reports $((size + 4096)) bytes, not created" \
+    ".path == \"/nocow/data.bin\" and .bytes == $((size + 4096)) and .created == false" "$SANDBOX/g.json"
+check "read /nocow/data.bin after growing it is what was written" \
+    cmp -s "$SANDBOX/longer.bin" <(fs.btrfs "$grown" read /nocow/data.bin)
+fs.btrfs "$grown" ls /nocow >"$SANDBOX/gls.json" 2>/dev/null
+jq_check "the grown file lists its new size" ".[0].name == \"data.bin\" and .[0].size == $((size + 4096))" "$SANDBOX/gls.json"
+check "the volume is not dirty after the growing write" test "$(fs.btrfs "$grown" get dirty --text)" = false
 
 # A checksummed file is overwritten copy-on-write, its digests replaced
 # (#261); tests/cow_write_oracle.rs has btrfs check and the kernel judge it.
