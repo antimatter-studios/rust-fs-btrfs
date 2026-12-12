@@ -77,6 +77,12 @@ extended-reference name the log removes. That is the measured reason
 uses a constructed log. The refusal stays, because an older or newer kernel may
 still write it.
 
+`scripts/guard-mutants.sh`, run by CI's x86_64 test job after `chore test`,
+removes that refusal (the `return Err(Error::DirtyLog)` in the `INODE_EXTREF`
+loop of `replay_inode_only_log`) and fails unless this test then fails with its
+own message. Its control, `the_same_log_with_a_range_that_removes_no_name_replays`,
+keeps and counts every name of the same construction.
+
 ## Hashed directory ranges
 
 Linux commit `339d035424849c89fe29913d07b08b153596bfb8`, "btrfs: only copy dir

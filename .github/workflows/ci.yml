@@ -778,6 +778,14 @@ jobs:
         run: |
           chore test
           scripts/job-writes.sh mark test-rest
+      # A REFUSAL KEPT UNTIL THERE IS PROOF stays only while a test fails
+      # without it. This removes each guard listed in the script, runs the one
+      # test meant to catch that, and fails unless it does (#817 REPLAY-03).
+      # It reads the fixtures `chore test` used, so it runs here, after it.
+      - name: Removing a guarded refusal makes its test fail
+        run: |
+          scripts/guard-mutants.sh
+          scripts/job-writes.sh mark guard-mutants
       # THE FLOORS. Per module or standalone target against the
       # whole-suite log, plus a total for each tier that runs on its own.
       # A suite missing from the log counts as zero.
