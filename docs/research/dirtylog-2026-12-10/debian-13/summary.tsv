@@ -1,0 +1,9 @@
+kernel	shape	log_root	DIR_ITEM	DIR_INDEX	DIR_LOG_ITEM	DIR_LOG_INDEX	INODE_REF	INODE_EXTREF	INODE_ITEM
+6.12.107+deb13-amd64	extref-unlink-fsync-file	0	0	0	0	0	0	0	0
+6.12.107+deb13-amd64	extref-unlink-fsync-dir	30900224	0	0	0	2	0	0	1
+6.12.107+deb13-amd64	extref-unlink-fsync-other	30916608	0	0	0	0	1	0	1
+6.12.107+deb13-amd64	extref-rename-fsync-file	0	0	0	0	0	0	0	0
+6.12.107+deb13-amd64	extref-only-unlink-fsync-file	0	0	0	0	0	0	0	0
+6.12.107+deb13-amd64	subdir-extref-unlink-fsync-file	0	0	0	0	0	0	0	0
+6.12.107+deb13-amd64	plain-unlink-fsync-dir	30687232	0	0	0	2	1	0	1
+6.12.107+deb13-amd64	plain-unlink-fsync-file	30687232	0	0	0	2	2	0	2
