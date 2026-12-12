@@ -523,7 +523,19 @@ jobs:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     name: fixtures (harness VM, x86_64 KVM)
     needs: [changes, fixtures-gate]
-    runs-on: ${{ needs.fixtures-gate.outputs.runner }}
+    # GITHUB-HOSTED, NOT THE GATE'S POOL. This job builds ~46 GB and needs a
+    # 40.6 GiB workspace with a 14.5 GiB memory peak: a green run (48887328669,
+    # job 150368742583, on GitHub Actions 1000262166) reports "cgroup peak
+    # memory 15560704000 bytes; wrote 46913466368 bytes; workspace
+    # 40611239874 bytes". The homelab-linux-x64-runner pods the gate picks
+    # have a 10 GiB `work` emptyDir and no memory limit at all, so the kubelet
+    # evicts the pod on ephemeral storage about eleven minutes in: six deaths in
+    # a row, six pods, the same step, the log BlobNotFound and the steps after
+    # it with no conclusion. The gate weighs CPU and memory, not a workspace,
+    # so it cannot see this; the standard hosted runner has ~70 GB of disk and
+    # supports the nested KVM the harness VM needs, and every green run of this
+    # job has been on one. `fixtures-gate` still decides WHETHER it runs.
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     defaults:
       run:
