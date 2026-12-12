@@ -78,8 +78,12 @@
 //! A replace refuses a device smaller than the one it replaces, a device
 //! already carrying a superblock of this filesystem, a devid that is not a
 //! member, and a mount or a device that cannot write. The old device must
-//! be readable: rebuilding a missing or failed device from its mirrors is
-//! not implemented.
+//! be readable here; a missing one is rebuilt from the other members by
+//! [`Filesystem::rebuild_missing_device`]: a mirrored chunk's stripe from
+//! another copy, a RAID5 stripe from the rest of each full stripe, and the
+//! rebuilt pool scrubbed before it is handed back. A SINGLE, DUP or RAID0
+//! chunk on the missing device has no other copy and is refused before
+//! anything is written, as is a RAID6 chunk.
 //!
 //! # Removing a device
 //!
@@ -107,9 +111,9 @@
 
 use std::sync::Arc;
 
-use fs_core::BlockDevice;
+use fs_core::{BlockDevice, BlockRead};
 
-use crate::chunk::{key_type, objectid, DiskKey};
+use crate::chunk::{key_type, objectid, ChunkProfile, DiskKey};
 use crate::error::{Error, Result};
 use crate::fs::Filesystem;
 use crate::leaf_edit::OwnedItem;
@@ -378,6 +382,234 @@ impl Filesystem {
         };
         *self = Filesystem::mount_pool_rw(members)?;
         Ok(())
+    }
+
+    /// Rebuild missing device `devid` of a pool onto the blank device
+    /// `target`, from the members still there (`survivors`), as the
+    /// kernel's `btrfs replace start <devid> <target>` on a pool mounted
+    /// `-o degraded` does (#816, POOL-05). The result is the pool's mount
+    /// with `target` as device `devid`.
+    ///
+    /// `target` takes the missing device's place whole: its devid, its
+    /// device UUID and its recorded size, read from the chunk tree's
+    /// `DEV_ITEM`, and every device extent on it at the offset the device
+    /// tree gives. Each extent's bytes come from the chunk's other stripes:
+    /// a copy of a mirrored chunk (RAID1, RAID1C3, RAID1C4, the other half
+    /// of a RAID10 pair), or a RAID5 element computed again from the rest
+    /// of its full stripe, data or parity. No survivor is written, no tree
+    /// changes and the generation does not move, so the survivors' own
+    /// superblocks still describe the pool exactly.
+    ///
+    /// The rebuilt pool is then scrubbed before it is handed back: every
+    /// tree block is checked against its header and checksum and every
+    /// summed data sector against its checksum, on every copy and every
+    /// parity stripe. A copy that was already bad on a survivor is not
+    /// made good by being copied, so any error refuses the rebuild and the
+    /// target's superblocks are wiped again, leaving it no member.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ReadOnly`] unless `target` and every survivor can write.
+    /// [`Error::UnsupportedFeature`], before `target` is written, for a
+    /// devid one of the survivors still carries or the chunk tree has no
+    /// item for; a target that already carries a superblock of this
+    /// filesystem or is smaller than the missing device; and a chunk the
+    /// survivors cannot rebuild: a SINGLE, DUP or RAID0 chunk with a stripe
+    /// on the missing device has no other copy, and a RAID6 chunk is not
+    /// rebuilt here. After `target` is written, for a scrub error, as above.
+    pub fn rebuild_missing_device(
+        survivors: Vec<Arc<dyn BlockDevice>>,
+        devid: u64,
+        target: Arc<dyn BlockDevice>,
+    ) -> Result<Filesystem> {
+        if !target.is_writable() || survivors.iter().any(|d| !d.is_writable()) {
+            return Err(Error::ReadOnly);
+        }
+        let read: Vec<Arc<dyn BlockRead>> = survivors
+            .iter()
+            .map(|d| Arc::clone(d) as Arc<dyn BlockRead>)
+            .collect();
+        let fs = Filesystem::mount_pool_degraded(read)?;
+        if fs.devices.contains_key(&devid) {
+            return Err(Error::UnsupportedFeature(format!(
+                "device {devid} is given, so it is not missing; replace it instead"
+            )));
+        }
+        if let Ok((sb, _)) = crate::superblock::read_superblock(&*target) {
+            if sb.fsid == fs.sb.fsid {
+                return Err(Error::UnsupportedFeature(format!(
+                    "the replacement already carries a superblock of this filesystem, as \
+                     device {}: it is a member, or was one, and must be wiped first",
+                    sb.dev_item.devid
+                )));
+            }
+        }
+        let key = DiskKey {
+            objectid: objectid::DEV_ITEMS,
+            key_type: key_type::DEV_ITEM,
+            offset: devid,
+        };
+        let item = fs
+            .pool_reader()
+            .tree()
+            .search(fs.sb.chunk_root, &key)?
+            .ok_or_else(|| {
+                Error::UnsupportedFeature(format!("the chunk tree has no item for device {devid}"))
+            })?
+            .data;
+        let need = crate::superblock::DevItem::parse(&item)?.total_bytes;
+        let sectorsize = u64::from(fs.sb.sectorsize);
+        let size = target.size_bytes() - target.size_bytes() % sectorsize;
+        if size < need {
+            return Err(Error::UnsupportedFeature(format!(
+                "the replacement holds {size} bytes, fewer than the {need} of device {devid}"
+            )));
+        }
+
+        // Every stripe on the missing device, and how it is rebuilt, all
+        // checked before the first byte is written.
+        let extents: std::collections::BTreeMap<u64, u64> =
+            fs.device_extents(devid)?.into_iter().collect();
+        let mut jobs = Vec::new();
+        for chunk in fs.map.chunks() {
+            for (k, stripe) in chunk.stripes.iter().enumerate() {
+                if stripe.devid != devid {
+                    continue;
+                }
+                let profile = chunk.profile()?;
+                let n = usize::from(chunk.num_stripes);
+                let sources: Vec<usize> = match profile {
+                    ChunkProfile::Raid1 | ChunkProfile::Raid1c3 | ChunkProfile::Raid1c4 => {
+                        (0..n).filter(|&j| j != k).collect()
+                    }
+                    ChunkProfile::Raid10 => {
+                        let sub = usize::from(chunk.sub_stripes.max(1));
+                        let first = k - k % sub;
+                        (first..first + sub).filter(|&j| j != k).collect()
+                    }
+                    ChunkProfile::Raid5 => (0..n).filter(|&j| j != k).collect(),
+                    other => {
+                        return Err(Error::UnsupportedFeature(format!(
+                            "the {} chunk at {} has a stripe on missing device {devid}, and \
+                             {} has no other copy of it to rebuild from",
+                            other.name(),
+                            chunk.logical,
+                            if other == ChunkProfile::Raid6 {
+                                "a RAID6 rebuild is not implemented, so this"
+                            } else {
+                                "the pool"
+                            }
+                        )))
+                    }
+                };
+                let present: Vec<usize> = sources
+                    .iter()
+                    .copied()
+                    .filter(|&j| {
+                        chunk.stripes[j].devid != devid
+                            && fs.devices.contains_key(&chunk.stripes[j].devid)
+                    })
+                    .collect();
+                let parity = profile == ChunkProfile::Raid5;
+                if present.is_empty() || (parity && present.len() != sources.len()) {
+                    return Err(Error::UnsupportedFeature(format!(
+                        "the {} chunk at {} cannot be rebuilt: the stripes it needs are not \
+                         all on the devices given",
+                        profile.name(),
+                        chunk.logical
+                    )));
+                }
+                let len = *extents.get(&stripe.offset).ok_or_else(|| {
+                    Error::UnsupportedFeature(format!(
+                        "the {} chunk at {} has a stripe at {} on device {devid} that the \
+                         device tree has no extent for",
+                        profile.name(),
+                        chunk.logical,
+                        stripe.offset
+                    ))
+                })?;
+                if stripe.offset.checked_add(len).is_none_or(|end| end > need) {
+                    return Err(Error::UnsupportedFeature(format!(
+                        "device {devid} has a stripe of {len} bytes at {}, past its {need} bytes",
+                        stripe.offset
+                    )));
+                }
+                let sources: Vec<(Arc<dyn BlockRead>, u64)> = present
+                    .iter()
+                    .map(|&j| {
+                        let s = &chunk.stripes[j];
+                        (Arc::clone(&fs.devices[&s.devid]), s.offset)
+                    })
+                    .collect();
+                jobs.push((stripe.offset, len, parity, sources));
+            }
+        }
+
+        // 1. Every stripe, at the offset it had on the missing device.
+        let mut buf = vec![0u8; COPY_BYTES];
+        let mut other = vec![0u8; COPY_BYTES];
+        for (offset, len, parity, sources) in &jobs {
+            let mut done = 0u64;
+            while done < *len {
+                let n = usize::try_from(len - done).map_or(COPY_BYTES, |n| n.min(COPY_BYTES));
+                let (first, rest) = sources.split_first().expect("a source, checked above");
+                first.0.read_at(first.1 + done, &mut buf[..n])?;
+                if *parity {
+                    for (dev, at) in rest {
+                        dev.read_at(at + done, &mut other[..n])?;
+                        for (b, o) in buf[..n].iter_mut().zip(&other[..n]) {
+                            *b ^= o;
+                        }
+                    }
+                }
+                target.write_at(offset + done, &buf[..n])?;
+                done += n as u64;
+            }
+        }
+        target.flush()?;
+
+        // 2. A survivor's superblock with the missing device's item as its
+        // own, at every copy the new device holds.
+        let mut primary = vec![0u8; SUPERBLOCK_SIZE];
+        let first = Arc::clone(fs.devices.values().next().expect("a survivor"));
+        first.read_at(SUPER_OFFSETS[0], &mut primary)?;
+        let at = crate::superblock::offsets::DEV_ITEM;
+        primary[at..at + DEV_ITEM_SIZE].copy_from_slice(&item[..DEV_ITEM_SIZE]);
+        for &offset in &SUPER_OFFSETS {
+            if offset + SUPERBLOCK_SIZE as u64 > target.size_bytes() {
+                continue;
+            }
+            let mut image = primary.clone();
+            super_write::set_bytenr(&mut image, offset);
+            super_write::stamp_checksum(&mut image, fs.sb.csum_type);
+            target.write_at(offset, &image)?;
+        }
+        target.flush()?;
+        drop(fs);
+
+        // 3. The whole pool, scrubbed: what was copied is what verifies.
+        let mut members = survivors;
+        members.push(Arc::clone(&target));
+        let rebuilt = Filesystem::mount_pool_rw(members.clone()).and_then(|fs| {
+            let report = fs.scrub()?;
+            if let Some(e) = report.errors.first() {
+                return Err(Error::UnsupportedFeature(format!(
+                    "the rebuilt pool does not scrub clean ({} errors, the first at {}: {}); \
+                     a survivor's copy was already bad, and the rebuild is undone",
+                    report.errors.len(),
+                    e.logical,
+                    e.detail
+                )));
+            }
+            Ok(fs)
+        });
+        match rebuilt {
+            Ok(fs) => Ok(fs),
+            Err(e) => {
+                wipe_superblocks(&target)?;
+                Err(e)
+            }
+        }
     }
 
     /// Remove device `devid` from the filesystem: relocate every block

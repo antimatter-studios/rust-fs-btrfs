@@ -163,7 +163,7 @@ dedupe_kernel             1
 defrag_kernel             1
 device_add_kernel         2
 device_remove_kernel      2
-device_replace_kernel     4
+device_replace_kernel     7
 docs_describe_the_code    5
 dup_data_writes           1
 dup_mirror_fallback       7
