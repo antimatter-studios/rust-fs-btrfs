@@ -602,15 +602,16 @@ impl Filesystem {
         let end = offset
             .checked_add(data.len() as u64)
             .ok_or_else(|| Error::UnsupportedFeature("write range overflows".into()))?;
-        // A file cannot be bigger than the volume it lies in: the kernel's
-        // extend allocates and fails for want of space when it runs out
-        // (`btrfs_cont_expand`), so a write whose end is past the volume
-        // is refused before anything is allocated.
-        if end > self.sb.total_bytes {
+        // A file may be far bigger than the volume it lies in: a sparse
+        // file allocates only the sectors written, and the kernel writes at
+        // any offset up to `MAX_LFS_FILESIZE` (`i64::MAX`), refusing past
+        // it with EFBIG (`generic_write_check_limits`). A write that needs
+        // more space than the volume has fails when it allocates.
+        if end > i64::MAX as u64 {
             return Err(Error::UnsupportedFeature(format!(
-                "inode {ino}: writing to {end} would grow the file past the volume's {} \
-                 bytes, and the volume has no space for it",
-                self.sb.total_bytes
+                "inode {ino}: writing to {end} would grow the file past the largest \
+                 size a file can have, {}",
+                i64::MAX
             )));
         }
         // A write that grows the file plans the sectors past its last
