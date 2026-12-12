@@ -629,6 +629,33 @@ fn part_of_a_preallocated_sector_the_same_file_reads_twice_is_refused() {
     }
 }
 
+/// A regular extent lying past the file's size is refused before anything is
+/// written, in a range being preallocated (#815). Only a unit test over a list
+/// of items covered it, so this holds the refusal to a real image: the bytes
+/// stay the same and no item changes.
+#[test]
+fn a_regular_extent_past_the_size_is_refused_and_changes_nothing() {
+    let volume = Volume::new("fallocate-beyond-eof", true);
+    let ino = volume.nodatacow_file(&pattern(1));
+    // Preallocated past the end, which the size does not move to.
+    volume
+        .rw()
+        .fallocate(ino, 2 * S, S, true)
+        .expect("preallocate past the end");
+    // Marked written: a regular extent past the file's size, which a writeback
+    // racing a truncate leaves behind.
+    volume.edit_leaves(|object, kind, data| {
+        let hit = (object, kind) == (ino, EXTENT_DATA) && data[EXTENT_TYPE] == PREALLOC;
+        if hit {
+            data[EXTENT_TYPE] = REGULAR;
+        }
+        hit
+    });
+    for change in [Change::Allocate(0, 12 * S), Change::AllocateKeep(0, 12 * S)] {
+        volume.refused(TOP, ino, change, "past the file's size");
+    }
+}
+
 /// A sector in a hole stays a hole, whatever the range does around it.
 #[test]
 fn a_range_from_hole_to_hole_changes_only_what_lies_between() {
