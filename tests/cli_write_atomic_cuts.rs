@@ -25,12 +25,34 @@ fn an_atomic_write_cut_after_any_write_leaves_the_old_file_or_the_new() {
 }
 
 /// A NODATACOW file is replaced by a new inode, never written in place,
-/// so the cut leaves the old file or the new one there too. What this
-/// library can put in a new NODATACOW file is nothing (#900), so the
-/// contents here are empty, and the NODATACOW flag must survive.
+/// so the cut leaves the old file or the new one there too. The new
+/// NODATACOW file takes its data in new extents (#900), and the NODATACOW
+/// flag must survive.
 #[test]
 fn an_atomic_write_of_a_nodatacow_file_cut_after_any_write_leaves_old_or_new() {
-    sweep("atomic-cut-nodatacow", Old::NoDataCow, &[], &[]);
+    sweep(
+        "atomic-cut-nodatacow",
+        Old::NoDataCow,
+        &pattern(30_000, 11),
+        &pattern(52_000, 12),
+    );
+}
+
+/// An empty NODATACOW file given bytes, and a NODATACOW file emptied.
+#[test]
+fn an_atomic_write_of_an_empty_or_emptied_nodatacow_file_leaves_old_or_new() {
+    sweep(
+        "atomic-cut-nodatacow-grow",
+        Old::NoDataCow,
+        &[],
+        &pattern(9_000, 13),
+    );
+    sweep(
+        "atomic-cut-nodatacow-empty",
+        Old::NoDataCow,
+        &pattern(9_000, 14),
+        &[],
+    );
 }
 
 /// A 1 MiB old file in two extents, one reflinked into another file, and
@@ -85,16 +107,6 @@ fn the_sweep_catches_a_staged_file_privileged_before_its_bytes() {
 }
 
 #[test]
-fn bytes_for_a_nodatacow_file_are_refused_before_anything_is_written() {
-    let image = prepared("atomic-nodatacow-bytes", Old::NoDataCow, &[]);
-    let fs = mount(Arc::new(FileDevice::open(image.path()).unwrap()) as Arc<dyn BlockRead>);
-    assert!(atomic::plan(&fs, b"/d/f", 0).is_ok());
-    let e = atomic::plan(&fs, b"/d/f", 1).unwrap_err();
-    assert_eq!(e.code, 3, "{}", e.message);
-    assert!(e.message.contains("is NODATACOW"), "{}", e.message);
-}
-
-#[test]
 fn a_file_with_two_names_is_refused_with_the_issues_message() {
     let image = prepared("atomic-two-names", Old::Plain, &pattern(5000, 9));
     let mut fs = mount_rw(image.path());
@@ -102,7 +114,7 @@ fn a_file_with_two_names_is_refused_with_the_issues_message() {
     let dir = fs.lookup_path("/d").unwrap().ino;
     fs.link(f.ino, dir, b"g").unwrap();
     let fs = mount(Arc::new(FileDevice::open(image.path()).unwrap()) as Arc<dyn BlockRead>);
-    let e = atomic::plan(&fs, b"/d/f", 1).unwrap_err();
+    let e = atomic::plan(&fs, b"/d/f").unwrap_err();
     assert_eq!(e.code, 3, "{}", e.message);
     assert_eq!(
         e.message,
@@ -119,7 +131,7 @@ fn a_file_changed_since_the_plan_is_not_replaced() {
     let image = prepared("atomic-recheck", Old::Plain, &old);
     let mut plan = {
         let fs = mount(Arc::new(FileDevice::open(image.path()).unwrap()) as Arc<dyn BlockRead>);
-        atomic::plan(&fs, b"/d/f", 3).unwrap()
+        atomic::plan(&fs, b"/d/f").unwrap()
     };
     plan.old.ino += 1000;
     let dev = Arc::new(FileDevice::open_rw(image.path()).unwrap());
@@ -150,7 +162,7 @@ fn a_staging_name_already_taken_is_named_in_the_refusal() {
         let mut fs = mount_rw(image.path());
         let dir = fs.lookup_path("/d").unwrap().ino;
         fs.create(dir, &stage, 0o600, 0, 0).unwrap();
-        atomic::plan(&fs, b"/d/f", 3).unwrap()
+        atomic::plan(&fs, b"/d/f").unwrap()
     };
     let before = fs_btrfs_test_support::snapshot_image(image.path()).unwrap();
     let dev = Arc::new(FileDevice::open_rw(image.path()).unwrap());
@@ -178,7 +190,7 @@ fn an_atomic_write_over_a_file_a_snapshot_shares_leaves_the_snapshot_its_bytes()
     }
     let plan = {
         let fs = mount(Arc::new(FileDevice::open(image.path()).unwrap()) as Arc<dyn BlockRead>);
-        atomic::plan(&fs, b"/d/f", 3).unwrap()
+        atomic::plan(&fs, b"/d/f").unwrap()
     };
     let dev = Arc::new(FileDevice::open_rw(image.path()).unwrap());
     atomic::replace(dev, &plan, b"/d/f", b"new", &atomic::staged_name()).unwrap();

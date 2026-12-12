@@ -106,7 +106,7 @@ pub fn mount(dev: Arc<dyn BlockRead>) -> Filesystem {
 /// Set `flags` on inode `ino`'s item in every fs-tree leaf holding it,
 /// as `chattr +C` on a directory sets them. The library has no call that
 /// changes an inode's flags.
-fn set_inode_flags(image: &Path, ino: u64, flags: u64) {
+pub fn set_inode_flags(image: &Path, ino: u64, flags: u64) {
     let sb = Superblock::parse(&read_image_region(image, PRIMARY_SUPER, 4096).unwrap()).unwrap();
     let node = sb.nodesize as usize;
     let patched = edit_image_windows(image, node, 4096, |_, block| {
@@ -146,8 +146,7 @@ fn set_inode_flags(image: &Path, ino: u64, flags: u64) {
 pub enum Old {
     /// Copy-on-write, written in one call.
     Plain,
-    /// In a NODATACOW directory, so NODATACOW itself, and empty: this
-    /// library cannot fill a new NODATACOW file (#900).
+    /// In a NODATACOW directory, so NODATACOW itself (#900).
     NoDataCow,
     /// Written in two calls, so two extents, and reflinked whole into
     /// `/d/r`, which must keep the old bytes when `/d/f` is replaced.
@@ -175,7 +174,10 @@ pub fn prepared(tag: &str, kind: Old, old: &[u8]) -> ScratchImage {
     fs.set_xattr(ino, b"security.capability", &[1, 0, 0, 2, 0, 0x20, 0, 0])
         .unwrap();
     match kind {
-        Old::NoDataCow => assert_ne!(fs.read_inode(ino).unwrap().flags & INODE_NODATACOW, 0),
+        Old::NoDataCow => {
+            assert_ne!(fs.read_inode(ino).unwrap().flags & INODE_NODATACOW, 0);
+            fs.write(ino, 0, old).unwrap();
+        }
         Old::Plain => {
             fs.write(ino, 0, old).unwrap();
         }
@@ -222,7 +224,7 @@ pub fn sweep_with(
     let path = b"/d/f".to_vec();
     let plan = {
         let fs = mount(Arc::new(FileDevice::open(image.path()).unwrap()));
-        atomic::plan(&fs, &path, new.len() as u64).unwrap()
+        atomic::plan(&fs, &path).unwrap()
     };
     let stage = atomic::staged_name();
     assert!(stage.starts_with(STAGED_PREFIX.as_bytes()));
