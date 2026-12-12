@@ -46,12 +46,18 @@ if [[ -n "$relative" ]] && io="$(cat "$mount${relative%/}/io.stat" 2>/dev/null)"
 fi
 
 # The workspace's own size, which a job that wrote a 3 GiB fixture tree
-# shows in and a job that read nothing does not.
+# shows in and a job that read nothing does not. ON DISK, NOT APPARENT: the
+# fixture images are sparse (a 2G image holds a few MB), and `du -b` counts
+# their holes, so it said 40 GiB for a fixture tree that held about 0.3 GiB
+# and sent the hunt for the x86_64 job's disk to the wrong place (#848). The
+# apparent size follows in brackets, for anyone comparing with older logs.
 held=
+apparent=
 if [[ -n "${GITHUB_WORKSPACE:-}" && -d "$GITHUB_WORKSPACE" ]]; then
-    held="$(du -sb "$GITHUB_WORKSPACE" 2>/dev/null | cut -f1)"
+    held="$(du -sB1 "$GITHUB_WORKSPACE" 2>/dev/null | cut -f1)"
+    apparent="$(du -sb "$GITHUB_WORKSPACE" 2>/dev/null | cut -f1)"
 fi
 
-printf '%s: cgroup peak memory %s; read %d bytes; wrote %d bytes; workspace %s bytes\n' \
-    "$GITHUB_JOB" "$peak" "$read" "$written" "${held:-unknown}" |
+printf '%s: cgroup peak memory %s; read %d bytes; wrote %d bytes; workspace %s bytes on disk (%s apparent)\n' \
+    "$GITHUB_JOB" "$peak" "$read" "$written" "${held:-unknown}" "${apparent:-unknown}" |
     tee -a "$GITHUB_STEP_SUMMARY"
