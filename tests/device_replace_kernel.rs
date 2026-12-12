@@ -34,7 +34,7 @@ use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::copy_sparse;
 use fs_btrfs_test_support::{
     dump_super, fixture, guest_kernel_pool_read, guest_kernel_pool_write, guest_kernel_write_ok,
-    oracle, sha256_hex, temp_path,
+    oracle, sha256_file, sha256_hex, temp_path,
 };
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use std::collections::BTreeMap;
@@ -477,14 +477,14 @@ fn a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != index)
-        .map(|(_, m)| (m.clone(), sha256_hex(&std::fs::read(m).unwrap())))
+        .map(|(_, m)| (m.clone(), sha256_file(m).unwrap()))
         .collect();
     let fs = Filesystem::rebuild_missing_device(survivors, devid, open_rw(&new))
         .unwrap_or_else(|e| panic!("rebuilding missing device {devid}: {e}"));
     drop(fs);
     for (path, digest) in &survivor_bytes {
         assert_eq!(
-            &sha256_hex(&std::fs::read(path).unwrap()),
+            &sha256_file(path).unwrap(),
             digest,
             "the rebuild wrote to the survivor {}",
             path.display()
