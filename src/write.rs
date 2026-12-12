@@ -673,8 +673,9 @@ mod tests {
         assert_eq!(fs.read_file(ino).unwrap(), first);
         assert_clean(&fs, "after growing");
 
-        // Past the end, leaving a hole.
-        let far = vec![0xa5u8; 9000];
+        // Past the end, leaving a hole, and ending on a sector boundary so
+        // the fallocate below needs no partial sector zeroed.
+        let far = vec![0xa5u8; 10_592];
         let at = 100_000u64;
         fs.write(ino, at, &far).unwrap();
         let mut want = first.clone();
@@ -688,6 +689,27 @@ mod tests {
         want[40_960..40_960 + 8192].fill(0x3c);
         assert_eq!(fs.read_file(ino).unwrap(), want);
         assert_clean(&fs, "after filling the hole");
+
+        // Over a preallocated extent from fallocate, which grows the file:
+        // the write lands where the preallocation lies and the item turns
+        // regular, as the kernel's nocow write into preallocation does.
+        let pre = 126_976u64;
+        fs.fallocate(ino, pre, 16_384, false).unwrap();
+        assert!(fs
+            .file_extents(ino)
+            .unwrap()
+            .iter()
+            .any(|p| p.start == pre && p.logical.is_none() && !p.inline));
+        fs.write(ino, pre, &[0x5e; 16_384]).unwrap();
+        want.resize(pre as usize, 0);
+        want.extend_from_slice(&[0x5e; 16_384]);
+        assert_eq!(fs.read_file(ino).unwrap(), want);
+        assert_clean(&fs, "after writing over preallocation");
+        assert_ne!(
+            fs.read_inode(ino).unwrap().flags & INODE_NODATACOW,
+            0,
+            "the file stays nodatacow"
+        );
 
         // Nothing it allocated is compressed, and a write inside what it
         // allocated now goes where the bytes already are.
