@@ -600,29 +600,31 @@ fn part_of_a_shared_preallocated_sector_is_refused_and_whole_sectors_are_not() {
     }
 }
 
-/// Two places in one file read one preallocated extent. Its sector is written
-/// where it lies, as zeros, and the other place still reads zeros. Whether the
-/// kernel copies it is compared in `fallocate_edges_kernel.rs`.
+/// Two places in one file read one preallocated extent. The kernel copies
+/// part of such a sector to a new extent, so it is refused and the image is the
+/// same bytes; `fallocate_edges_kernel.rs` refuses it against the kernel's twin.
+/// Whole sectors are punched, and the other place still reads zeros.
 #[test]
-fn part_of_a_preallocated_sector_the_same_file_reads_twice_reads_the_same() {
-    for (n, change) in PARTIAL.into_iter().chain(WHOLE).enumerate() {
-        let v = Volume::new(&format!("alias-prealloc-{n}"), false);
+fn part_of_a_preallocated_sector_the_same_file_reads_twice_is_refused() {
+    let setup = |name: &str| {
+        let v = Volume::new(name, false);
         let mut fs = v.rw();
         let ino = fs.create(ROOT, b"f", 0o644, 0, 0).unwrap();
         fs.fallocate(ino, 0, 16 * S, false).unwrap();
         fs.clone_range(ino, 0, ino, 16 * S, 16 * S).unwrap();
-        // A write to the other place is never put where the extent lies, so
-        // the sector written as zeros never holds anyone's bytes.
-        make(&mut fs, ino, change).unwrap();
+        drop(fs);
+        (v, ino)
+    };
+    let (v, ino) = setup("alias-prealloc");
+    for change in PARTIAL {
+        v.refused(TOP, ino, change, "reference offsets");
+    }
+    for (n, change) in WHOLE.into_iter().enumerate() {
+        let (v, ino) = setup(&format!("alias-prealloc-{n}"));
+        make(&mut v.rw(), ino, change).unwrap();
         let alias = v.extents_of(TOP, ino).pop().unwrap();
         assert_eq!((alias.0, alias.1), (16 * S, PREALLOC), "{change:?}");
-        match fs.write(ino, 16 * S, &pattern(1)) {
-            Ok(_) => assert!(v.read(TOP, ino)[16 * S as usize..][..S as usize] == pattern(1)),
-            Err(Error::UnsupportedFeature(_)) => {}
-            Err(other) => panic!("{change:?}: {other}"),
-        }
-        drop(fs);
-        assert!(v.read(TOP, ino)[..16 * S as usize].iter().all(|&b| b == 0));
+        assert!(v.read(TOP, ino).iter().all(|&b| b == 0), "{change:?}");
         v.records(&[TOP], true, &format!("aliased, {change:?}"));
     }
 }

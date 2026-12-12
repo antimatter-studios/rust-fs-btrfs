@@ -976,10 +976,14 @@ fn partial_sectors_and_holes_leave_what_the_kernel_leaves_and_keep_other_readers
     assert_btrfs_check_clean(Path::new(&image), "after the kernel deleted the files");
 }
 
-/// Two places in one file read one preallocated extent (#815). Both references
-/// are the file's own, and the sector is shared all the same.
+/// Part of a sector of a preallocated extent this one file reads at two
+/// offsets, after a clone within the file. The kernel copies such a sector to a
+/// new extent rather than writing it in place (`check_committed_ref` sees two
+/// data references), which is not written here yet: the punch is refused and
+/// the image is the same bytes. Whole sectors of it still punch. The kernel's
+/// own punch of the twin is run so the evidence of what it leaves stays.
 #[test]
-fn part_of_a_preallocated_sector_one_file_reads_twice_is_what_the_kernel_leaves() {
+fn part_of_a_preallocated_sector_one_file_reads_twice_is_refused_without_writing() {
     let scratch = Scratch::new("fallocate-alias");
     let image = scratch.image();
     guest_kernel_write_ok(
@@ -995,26 +999,54 @@ fn part_of_a_preallocated_sector_one_file_reads_twice_is_what_the_kernel_leaves(
         };
         assert_eq!(cloned, 0, "clone within {path}: {}", last_error());
     }
-    assert_eq!(fallocate(fs, "/a", PUNCH, K, 8 * K), 0, "{}", last_error());
     unsafe { fs_btrfs_umount(fs) };
-    digests_clean(&image, "after the ABI's punch of an extent read twice");
+    digests_clean(&image, "after the clones within each file");
+    let before = sha256_file(&image).unwrap();
+    for (offset, len) in [(K, 8 * K), (100, 200), (4 * K, 4 * K + 1)] {
+        let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+        assert!(!fs.is_null(), "mount_rw: {}", last_error());
+        let code = fallocate(fs, "/a", PUNCH, offset, len);
+        let (errno, said) = (fs_btrfs_last_errno(), last_error());
+        unsafe { fs_btrfs_umount(fs) };
+        let what = format!("a punch of {len} bytes at {offset}");
+        assert_eq!((code, errno), (-1, ENOTSUP), "{what}: {said}");
+        assert!(
+            said.contains("reference offsets") && said.contains("another reference may read"),
+            "{what}: {said:?} does not name the second reference"
+        );
+        assert_eq!(
+            before,
+            sha256_file(&image).unwrap(),
+            "{what}: a refusal wrote to the image"
+        );
+    }
+    // A punch of whole sectors needs no write in place, and still happens.
+    let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+    assert!(!fs.is_null(), "mount_rw: {}", last_error());
+    assert_eq!(
+        fallocate(fs, "/a", PUNCH, 4 * K, 4 * K),
+        0,
+        "{}",
+        last_error()
+    );
+    unsafe { fs_btrfs_umount(fs) };
     guest_kernel_write_ok(
         &image,
-        "the kernel's own punch",
-        &format!("cd \"$MNT\"\n{}sync", kernel_command(PUNCH, K, 8 * K, "k")),
+        "the kernel's own punches",
+        &format!(
+            "cd \"$MNT\"\n{}{}sync",
+            kernel_command(PUNCH, 4 * K, 4 * K, "k"),
+            kernel_command(PUNCH, K, 8 * K, "k")
+        ),
     );
-    digests_clean(&image, "after the kernel's punch of an extent read twice");
+    digests_clean(
+        &image,
+        "after the whole-sector punch and the kernel's punches",
+    );
     let seen = kernel_reads(&image, &["a".to_string(), "k".to_string()]);
     assert_eq!(
         seen[0].2, seen[1].2,
         "the kernel reads the twins differently"
-    );
-    let tree = dump_tree(Path::new(&image), "5");
-    let extents = dump_tree(Path::new(&image), "extent");
-    assert_eq!(
-        (shape(&tree, seen[0].1), top_references(&extents, seen[0].1)),
-        (shape(&tree, seen[1].1), top_references(&extents, seen[1].1)),
-        "a punch of an extent one file reads twice is not what the kernel left"
     );
 }
 

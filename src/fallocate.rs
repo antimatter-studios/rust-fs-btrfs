@@ -510,6 +510,23 @@ impl Filesystem {
             .iter()
             .filter(|(_, d)| le64(d, fe::DISK_BYTENR) == bytenr)
             .count() as u64;
+        // The kernel writes in place only into an extent with one data
+        // reference (`check_committed_ref`): this file reading it at two
+        // reference offsets, after a clone within the file, makes it copy the
+        // sector to a new extent, which is not written here yet.
+        let offsets: std::collections::BTreeSet<u64> = items
+            .iter()
+            .filter(|(_, d)| le64(d, fe::DISK_BYTENR) == bytenr)
+            .map(|(k, d)| k.offset.wrapping_sub(le64(d, fe::OFFSET)))
+            .collect();
+        if offsets.len() > 1 {
+            return Err(refused(format!(
+                "inode {ino}: this file reads the preallocated extent at {bytenr} at {} \
+                 reference offsets, and zeroing part of a sector another reference may read is \
+                 not written yet",
+                offsets.len()
+            )));
+        }
         let tree = self.written_tree();
         let last_snapshot = self.root_last_snapshot(tree)?;
         if refs != ours || made <= last_snapshot || self.leaf_shared(tree, k)? {
