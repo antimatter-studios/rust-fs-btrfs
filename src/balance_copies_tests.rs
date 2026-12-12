@@ -15,12 +15,14 @@ use crate::Error;
 
 const TOP: u64 = 256;
 const SECTOR: usize = 4096;
-/// Each profile, and how many copies it keeps.
-const PROFILES: [(ChunkProfile, usize); 4] = [
-    (ChunkProfile::Dup, 2),
-    (ChunkProfile::Raid1, 2),
-    (ChunkProfile::Raid1c3, 3),
-    (ChunkProfile::Raid1c4, 4),
+/// Each profile, how many copies it keeps, and over how many members it
+/// stays once one has left.
+const PROFILES: [(ChunkProfile, usize, usize); 5] = [
+    (ChunkProfile::Dup, 2, 1),
+    (ChunkProfile::Raid1, 2, 2),
+    (ChunkProfile::Raid1c3, 3, 3),
+    (ChunkProfile::Raid1c4, 4, 4),
+    (ChunkProfile::Raid10, 2, 4),
 ];
 
 /// What a read of one sector on one member does, instead of reading it.
@@ -121,11 +123,13 @@ struct Pool {
 }
 
 impl Pool {
-    fn new(profile: ChunkProfile, copies: usize) -> (Self, Filesystem) {
+    /// `left` is how many members the group stays over once one has left:
+    /// the pool has one more, except for DUP, which has one member.
+    fn new(profile: ChunkProfile, left: usize) -> (Self, Filesystem) {
         let members = if profile == ChunkProfile::Dup {
             1
         } else {
-            copies + 1
+            left + 1
         };
         let images: Vec<_> = (0..members)
             .map(|_| scratch_image("nodatasum-copies", 256 * MIB).unwrap())
@@ -321,9 +325,9 @@ fn assert_refused(
 fn a_move_is_refused_when_copies_without_checksums_differ() {
     let data = content(3 * SECTOR);
     let mut failures = Vec::new();
-    for (profile, copies) in PROFILES {
+    for (profile, copies, members) in PROFILES {
         for copy in 0..copies {
-            let (pool, mut fs) = Pool::new(profile, copies);
+            let (pool, mut fs) = Pool::new(profile, members);
             let ino = new_file(&mut fs, "nodatasum", &data);
             let (at, _) = extent_of(&fs, ino);
             assert!(fs.data_digests(at, data.len() as u64).unwrap().is_empty());
@@ -349,9 +353,9 @@ fn a_move_is_refused_when_copies_without_checksums_differ() {
 fn a_move_is_refused_when_a_copy_without_checksums_cannot_be_read() {
     let data = content(3 * SECTOR);
     let mut failures = Vec::new();
-    for (profile, copies) in PROFILES {
+    for (profile, copies, members) in PROFILES {
         for copy in 0..copies {
-            let (pool, mut fs) = Pool::new(profile, copies);
+            let (pool, mut fs) = Pool::new(profile, members);
             let ino = new_file(&mut fs, "nodatasum", &data);
             let sector = extent_of(&fs, ino).0 + SECTOR as u64;
             let m = fs.chunk_map().map_mirror(sector, copy).unwrap();
@@ -373,8 +377,8 @@ fn a_move_is_refused_when_a_copy_without_checksums_cannot_be_read() {
 
 #[test]
 fn a_bad_group_refuses_the_move_of_every_group_before_the_first_one_moves() {
-    for (profile, copies) in PROFILES {
-        let (pool, mut fs) = Pool::new(profile, copies);
+    for (profile, _, members) in PROFILES {
+        let (pool, mut fs) = Pool::new(profile, members);
         let data = content(3 * SECTOR);
         let first = new_file(&mut fs, "first", &content(8 * MIB as usize - SECTOR));
         new_data_group(&mut fs, profile);
@@ -395,8 +399,8 @@ fn a_bad_group_refuses_the_move_of_every_group_before_the_first_one_moves() {
 
 #[test]
 fn each_public_move_of_one_group_is_refused_when_copies_differ() {
-    for (profile, copies) in PROFILES {
-        let (pool, mut fs) = Pool::new(profile, copies);
+    for (profile, _, members) in PROFILES {
+        let (pool, mut fs) = Pool::new(profile, members);
         let data = content(SECTOR);
         let ino = new_file(&mut fs, "nodatasum", &data);
         let (at, _) = extent_of(&fs, ino);
@@ -418,8 +422,8 @@ fn each_public_move_of_one_group_is_refused_when_copies_differ() {
 
 #[test]
 fn equal_copies_without_checksums_move() {
-    for (profile, copies) in PROFILES {
-        let (pool, mut fs) = Pool::new(profile, copies);
+    for (profile, _, members) in PROFILES {
+        let (pool, mut fs) = Pool::new(profile, members);
         let data = content(3 * SECTOR + 10);
         new_file(&mut fs, "nodatasum", &data);
         drop(fs);
@@ -432,9 +436,9 @@ fn equal_copies_without_checksums_move() {
 
 #[test]
 fn a_bad_copy_of_checksummed_data_still_moves_from_the_good_one() {
-    for (profile, copies) in PROFILES {
+    for (profile, copies, members) in PROFILES {
         for copy in 0..copies {
-            let (pool, mut fs) = Pool::new(profile, copies);
+            let (pool, mut fs) = Pool::new(profile, members);
             let data = content(3 * SECTOR);
             let ino = new_file(&mut fs, "summed", b"");
             set_flags(&mut fs, ino, 0);
@@ -451,8 +455,8 @@ fn a_bad_copy_of_checksummed_data_still_moves_from_the_good_one() {
 
 #[test]
 fn differing_bytes_no_file_uses_do_not_refuse_a_move() {
-    for (profile, copies) in PROFILES {
-        let (pool, mut fs) = Pool::new(profile, copies);
+    for (profile, _, members) in PROFILES {
+        let (pool, mut fs) = Pool::new(profile, members);
         let len = 8 * SECTOR as u64;
         // Space reserved and never written, and written in part.
         let reserved = new_file(&mut fs, "reserved", b"");
@@ -516,9 +520,9 @@ fn the_written_part_of_a_reservation_is_compared() {
 
 #[test]
 fn a_copy_that_changes_during_the_move_stops_it_and_keeps_the_old_group() {
-    for (profile, copies) in PROFILES {
+    for (profile, copies, members) in PROFILES {
         for copy in 0..copies {
-            let (pool, mut fs) = Pool::new(profile, copies);
+            let (pool, mut fs) = Pool::new(profile, members);
             let data = content(3 * SECTOR);
             let ino = new_file(&mut fs, "nodatasum", &data);
             let sector = extent_of(&fs, ino).0 + SECTOR as u64;
@@ -613,8 +617,8 @@ fn cloned(fs: &mut Filesystem, len: usize, size: u64) -> (u64, u64) {
 
 #[test]
 fn files_sharing_an_extent_that_fills_its_group_and_ending_apart_move() {
-    for (profile, copies) in PROFILES {
-        let (pool, mut fs) = Pool::new(profile, copies);
+    for (profile, _, members) in PROFILES {
+        let (pool, mut fs) = Pool::new(profile, members);
         let len = 8 * MIB as usize;
         cloned(&mut fs, len, SECTOR as u64 + 100);
         drop(fs);
@@ -639,9 +643,9 @@ fn files_sharing_an_extent_that_fills_its_group_and_ending_apart_move() {
 
 #[test]
 fn a_bad_sector_after_an_extent_shared_by_files_ending_apart_does_not_refuse() {
-    for (profile, copies) in PROFILES {
+    for (profile, copies, members) in PROFILES {
         for copy in 0..copies {
-            let (pool, mut fs) = Pool::new(profile, copies);
+            let (pool, mut fs) = Pool::new(profile, members);
             let len = 4 * SECTOR;
             let (a, _) = cloned(&mut fs, len, SECTOR as u64 + 100);
             let (at, extent_len) = extent_of(&fs, a);
@@ -796,9 +800,9 @@ fn an_unreadable_sector_with_one_copy_refuses_the_move() {
 
 #[test]
 fn a_copy_that_becomes_unreadable_during_the_move_is_named() {
-    for (profile, copies) in PROFILES {
+    for (profile, copies, members) in PROFILES {
         for copy in 0..copies {
-            let (pool, mut fs) = Pool::new(profile, copies);
+            let (pool, mut fs) = Pool::new(profile, members);
             let data = content(3 * SECTOR);
             let ino = new_file(&mut fs, "nodatasum", &data);
             let sector = extent_of(&fs, ino).0 + SECTOR as u64;
