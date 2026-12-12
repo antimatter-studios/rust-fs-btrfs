@@ -127,9 +127,13 @@ env:
   # Every apt call goes through one script, with the escalation this
   # runner needs; the step-level guard decides where to run it.
   CI_APT_WRAPPER: sudo
-  # The guest is the harness's `low` profile, with no override: a suite fits it
-  # by capping concurrency, never by enlarging the guest
-  # (fs-linux-test-harness#290).
+  # The tier, not a size: the guest is the harness's `low` profile, with no
+  # memory or CPU override, and a suite fits it by capping concurrency, never by
+  # enlarging the guest (fs-linux-test-harness#290). It is named because the
+  # self-hosted pool's runner template sets FLTH_RESOURCE_PROFILE=high, whose
+  # 8 GiB guest the 3072 MiB CI QEMU budget refuses; the harness README asks
+  # self-hosted runners to select `low`.
+  FLTH_RESOURCE_PROFILE: low
   # A boot that finds the runner's memory in use waits for it to come back: a
   # self-hosted runner that has just finished the oracle's docker build can be
   # a few hundred MiB short for a minute. `test (newer kernel, Debian 13
