@@ -404,6 +404,21 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # THE OUTCOME LISTS OUTLIVE THE TIER LOGS. logs-<job> is gone after
+      # seven days, and with it the only test-by-test record of a run: run
+      # 46017702011's lists were deleted before any disk fix was compared
+      # against them (#848). These few kilobytes stay for the repository's
+      # maximum, so a later change is compared against a run that still
+      # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
+      # outcome lists without this step.
+      - name: Keep the outcome lists
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: outcomes-${{ github.job }}
+          path: tmp/logs/*-outcomes.tsv
+          if-no-files-found: warn
+          retention-days: 90
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
@@ -513,6 +528,21 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # THE OUTCOME LISTS OUTLIVE THE TIER LOGS. logs-<job> is gone after
+      # seven days, and with it the only test-by-test record of a run: run
+      # 46017702011's lists were deleted before any disk fix was compared
+      # against them (#848). These few kilobytes stay for the repository's
+      # maximum, so a later change is compared against a run that still
+      # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
+      # outcome lists without this step.
+      - name: Keep the outcome lists
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: outcomes-${{ github.job }}
+          path: tmp/logs/*-outcomes.tsv
+          if-no-files-found: warn
+          retention-days: 90
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
@@ -870,6 +900,21 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # THE OUTCOME LISTS OUTLIVE THE TIER LOGS. logs-<job> is gone after
+      # seven days, and with it the only test-by-test record of a run: run
+      # 46017702011's lists were deleted before any disk fix was compared
+      # against them (#848). These few kilobytes stay for the repository's
+      # maximum, so a later change is compared against a run that still
+      # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
+      # outcome lists without this step.
+      - name: Keep the outcome lists
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: outcomes-${{ github.job }}
+          path: tmp/logs/*-outcomes.tsv
+          if-no-files-found: warn
+          retention-days: 90
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
@@ -984,6 +1029,21 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # THE OUTCOME LISTS OUTLIVE THE TIER LOGS. logs-<job> is gone after
+      # seven days, and with it the only test-by-test record of a run: run
+      # 46017702011's lists were deleted before any disk fix was compared
+      # against them (#848). These few kilobytes stay for the repository's
+      # maximum, so a later change is compared against a run that still
+      # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
+      # outcome lists without this step.
+      - name: Keep the outcome lists
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: outcomes-${{ github.job }}
+          path: tmp/logs/*-outcomes.tsv
+          if-no-files-found: warn
+          retention-days: 90
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
@@ -1081,6 +1141,21 @@ jobs:
           path: tmp/logs/
           if-no-files-found: error
           retention-days: 7
+      # THE OUTCOME LISTS OUTLIVE THE TIER LOGS. logs-<job> is gone after
+      # seven days, and with it the only test-by-test record of a run: run
+      # 46017702011's lists were deleted before any disk fix was compared
+      # against them (#848). These few kilobytes stay for the repository's
+      # maximum, so a later change is compared against a run that still
+      # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
+      # outcome lists without this step.
+      - name: Keep the outcome lists
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: outcomes-${{ github.job }}
+          path: tmp/logs/*-outcomes.tsv
+          if-no-files-found: warn
+          retention-days: 90
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held

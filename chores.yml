@@ -1045,10 +1045,12 @@ tasks:
     # bytes: the guard that keeps the fixtures cache list equal to what the
     # build names, so a list that loses artefacts fails here rather than in
     # the jobs that download them (#942).
+    # And ci-outcomes-kept.sh's four lines and 226 bytes: the guard that
+    # keeps every tier's outcome lists for 90 days (#848).
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 406 21441 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 410 21667 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
