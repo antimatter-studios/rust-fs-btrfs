@@ -650,6 +650,53 @@ mod tests {
         assert!(report.is_clean(), "{what}: {:?}", report.findings);
     }
 
+    /// A new file in a nodatacow directory, nodatacow itself.
+    fn new_nodatacow_file(name: &str) -> (Scratch, Filesystem, u64) {
+        let (image, mut fs, root) =
+            nodatacow_root(PathBuf::from(fs_btrfs_test_support::temp_path!("{name}")));
+        let ino = fs.create(root, b"f", 0o644, 0, 0).unwrap();
+        assert_ne!(fs.read_inode(ino).unwrap().flags & INODE_NODATACOW, 0);
+        (image, fs, ino)
+    }
+
+    /// #900 (a): bytes past a new nodatacow file's size are written, not
+    /// refused with "would grow the file past its 0 bytes, which allocates".
+    #[test]
+    fn a_new_nodatacow_file_takes_bytes_past_its_size() {
+        let (_image, mut fs, ino) = new_nodatacow_file("nodatacow-past-size.img");
+        let data = vec![0x11u8; 12_288];
+        assert_eq!(fs.write(ino, 0, &data).unwrap(), data.len());
+        assert_eq!(fs.read_file(ino).unwrap(), data);
+        assert_clean(&fs, "after writing past the size");
+    }
+
+    /// #900 (b): bytes over a hole in a new nodatacow file are written, not
+    /// refused with "is a hole, and filling it would allocate". The hole is
+    /// the range below a keep-size-off fallocate, inside the file's size.
+    #[test]
+    fn a_new_nodatacow_file_takes_bytes_over_a_hole() {
+        let (_image, mut fs, ino) = new_nodatacow_file("nodatacow-hole.img");
+        fs.fallocate(ino, 65_536, 16_384, false).unwrap();
+        let data = vec![0x22u8; 8192];
+        assert_eq!(fs.write(ino, 0, &data).unwrap(), data.len());
+        let mut want = vec![0u8; 81_920];
+        want[..8192].copy_from_slice(&data);
+        assert_eq!(fs.read_file(ino).unwrap(), want);
+        assert_clean(&fs, "after filling the hole");
+    }
+
+    /// #900 (c): bytes over a preallocated extent from fallocate are
+    /// written, not refused with "is inline or preallocated".
+    #[test]
+    fn a_new_nodatacow_file_takes_bytes_over_preallocation() {
+        let (_image, mut fs, ino) = new_nodatacow_file("nodatacow-prealloc.img");
+        fs.fallocate(ino, 0, 16_384, false).unwrap();
+        let data = vec![0x33u8; 16_384];
+        assert_eq!(fs.write(ino, 0, &data).unwrap(), data.len());
+        assert_eq!(fs.read_file(ino).unwrap(), data);
+        assert_clean(&fs, "after writing over preallocation");
+    }
+
     /// A new nodatacow file is given data (#900): growing it, and filling
     /// a hole past its end, allocate extents the way the kernel's nocow
     /// writeback falls back to allocation, unchecksummed and never
