@@ -12,6 +12,13 @@ give_host_memory() {
     local sandbox="$1" mib="$2"
     local bin="$sandbox/memory-bin"
     mkdir -p "$bin"
+    # A GUARD'S HOST IS SHORT BY CONSTRUCTION, so the harness must not wait for
+    # it to come back: the guard answers the admission question with the memory
+    # it gave, and a wait would turn that refusal into five minutes of sleep and
+    # the tier's run into a timeout (btrfs #948's unit job, exit 124, in
+    # tests/scripts/vm-session-boot-observation.sh). The workflow's
+    # FLTH_HOST_MEMORY_WAIT_SECONDS is for a real host that is busy.
+    export FLTH_HOST_MEMORY_WAIT_SECONDS=0
     # Linux: the harness reads this file in place of /proc/meminfo.
     export FLTH_TEST_MEMINFO="$sandbox/meminfo"
     printf 'MemTotal: %s kB\nMemAvailable: %s kB\n' "$((mib * 1024))" "$((mib * 1024))" > "$FLTH_TEST_MEMINFO"

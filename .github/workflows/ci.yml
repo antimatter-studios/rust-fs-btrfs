@@ -131,6 +131,17 @@ env:
   # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
   FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
+  # A boot that finds the runner's memory in use waits for it to come back: a
+  # self-hosted runner that has just finished the oracle's docker build can be
+  # a few hundred MiB short for a minute. `test (newer kernel, Debian 13
+  # guest)` failed for exactly that in run 48964421124 -- "2666 MiB available,
+  # and it needs 1664 MiB for the guest, 384 MiB of QEMU overhead and
+  # 1024 MiB left for the host" -- on homelab-linux-x64-runner-zwfv2, and its
+  # siblings in the same run passed. The harness waits in 30 s steps
+  # (scripts/vm.sh, FLTH_HOST_MEMORY_WAIT_SECONDS) and refuses the boot as
+  # before once the window is spent, so a runner that is genuinely too small
+  # still fails; it just fails five minutes later, saying so.
+  FLTH_HOST_MEMORY_WAIT_SECONDS: "300"
   # ci-ok-gate only picks ci-ok's runner and carries `if: always()` like ci-ok;
   # it is not a job whose result the aggregate judges.
   CI_GATE_NON_GATING: ci-ok-gate
