@@ -38,6 +38,12 @@ env:
   # 8 GiB guest the 3072 MiB CI QEMU budget refuses; the harness README asks
   # self-hosted runners to select `low`.
   FLTH_RESOURCE_PROFILE: low
+  # The self-hosted pod offers 3900 MiB. The low guest takes 1920 MiB with its
+  # QEMU overhead, and the harness's default 2048 MiB host reserve brought the
+  # need to 3968 MiB, so `vm.sh` refused to boot it (run 49015072299, 2026-12-12).
+  # The reserve is the host's share, not the guest's: the guest stays `low`. The
+  # runner and the job's tools held 1063 MiB at peak in that run.
+  FLTH_HOST_MEMORY_RESERVE_MIB: "1792"
   CHORE_VERSION: "0.11.0"
   # The Debian 11 guest is fs-linux-test-harness#361 (head 286cf53), not yet
   # in a release. Replace this with LINUX_HARNESS_REF once a release has it.
