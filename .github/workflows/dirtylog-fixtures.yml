@@ -20,10 +20,9 @@ env:
   # Every apt call goes through one script, with the escalation this
   # runner needs; the step-level guard decides where to run it.
   CI_APT_WRAPPER: sudo
-  # The Ryzen job has 4096 MiB. The harness reserves 2048 MiB for the
-  # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
-  FLTH_SHARED_MEMORY: 1664M
-  FLTH_SHARED_CPUS: "4"
+  # The guest is the harness's `low` profile, with no override: a suite fits it
+  # by capping concurrency, never by enlarging the guest
+  # (fs-linux-test-harness#290).
 
 jobs:
   dirtylog-gate:

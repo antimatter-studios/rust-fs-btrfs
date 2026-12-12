@@ -32,8 +32,6 @@ env:
   # runner needs; the step-level guard decides where to run it.
   CI_APT_WRAPPER: sudo
   CHORE_VERSION: "0.11.0"
-  FLTH_SHARED_MEMORY: 1664M
-  FLTH_SHARED_CPUS: "4"
   # The Debian 11 guest is fs-linux-test-harness#361 (head 286cf53), not yet
   # in a release. Replace this with LINUX_HARNESS_REF once a release has it.
   RESEARCH_HARNESS_REF: 286cf5347f52ac9d4075d58abb750a561c2a145e
