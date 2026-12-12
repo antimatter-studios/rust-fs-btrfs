@@ -2696,11 +2696,25 @@ fn am_fs_core_versions_declared(text: &str) -> Vec<(String, String)> {
         if let Some(rest) = line.split_once("FS_CORE_REF:") {
             if let Some(v) = as_version(rest.1) {
                 found.push(("`FS_CORE_REF`".to_string(), v));
+            } else if as_latest(rest.1) {
+                found.push(("`FS_CORE_REF`".to_string(), "latest".to_string()));
+            }
+        }
+        if let Some(rest) = line.split_once("FS_CORE_SCRIPTS_REF:") {
+            if let Some(v) = as_version(rest.1) {
+                found.push(("`FS_CORE_SCRIPTS_REF`".to_string(), v));
+            } else if as_latest(rest.1) {
+                found.push(("`FS_CORE_SCRIPTS_REF`".to_string(), "latest".to_string()));
             }
         }
         if let Some(rest) = line.split_once("core-ref:") {
             if let Some(v) = as_version(rest.1) {
                 found.push(("the release-cli call's `core-ref`".to_string(), v));
+            } else if as_latest(rest.1) {
+                found.push((
+                    "the release-cli call's `core-ref`".to_string(),
+                    "latest".to_string(),
+                ));
             }
         }
         if line.contains("rust-fs-core") {
@@ -2721,6 +2735,19 @@ fn quoted_value_after(line: &str, key: &str) -> Option<String> {
     let inner = after.strip_prefix('"')?;
     let end = inner.find('"')?;
     Some(inner[..end].to_string())
+}
+
+/// `latest` is the ref every sibling checkout is on (owner policy): the tag
+/// core's own release moves, so it follows the newest release by itself. A
+/// literal version is the crate the lockfile resolves; a ref that is neither
+/// is not a declaration (`"$FS_CORE_REF"`, `main`).
+fn as_latest(raw: &str) -> bool {
+    let t = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    let t = t
+        .split(|c: char| c.is_whitespace() || c == '#')
+        .next()
+        .unwrap_or("");
+    t == "latest"
 }
 
 /// `v0.2.13`, `"0.2.13"` and `0.2.13` are the same pin; `"$FS_CORE_REF"`
@@ -2769,7 +2796,7 @@ const FILES_THAT_PIN_AM_FS_CORE: &[&str] = &[
 /// appearing in one of them -- a second clone step, a duplicated
 /// lockfile entry -- is a failure to look at rather than a count that
 /// quietly grew.
-const AM_FS_CORE_DECLARATIONS: usize = 5;
+const AM_FS_CORE_DECLARATIONS: usize = 6;
 
 /// Every file that names the `rust-fs-core` this crate is built against
 /// names the same one.
@@ -2815,19 +2842,47 @@ fn every_declaration_of_the_am_fs_core_pin_names_the_same_version() {
          across {FILES_THAT_PIN_AM_FS_CORE:?}, found {declared:?}"
     );
 
-    let agreed = &declared[0].2;
-    let disagreeing: Vec<String> = declared
+    // Two kinds of declaration, and each kind agrees with itself: the
+    // lockfiles name the crate's exact version, and every ref names `latest`,
+    // the tag core's release moves. A lockfile and a ref cannot be the same
+    // string (a tag is not a version), so comparing all of them to one value
+    // would only ever pass by accident.
+    let mut versions: Vec<(&str, &str, &str)> = Vec::new();
+    let mut refs: Vec<(&str, &str, &str)> = Vec::new();
+    for (file, spelling, value) in &declared {
+        if *value == "latest" {
+            refs.push((file, spelling, value));
+        } else {
+            versions.push((file, spelling, value));
+        }
+    }
+    assert!(
+        !versions.is_empty() && !refs.is_empty(),
+        "the rust-fs-core declarations split into neither lockfile versions nor \
+         `latest` refs: {declared:?}"
+    );
+    let agreed_version = versions[0].2;
+    let disagreeing: Vec<String> = versions
         .iter()
-        .filter(|(_, _, v)| v != agreed)
+        .filter(|(_, _, v)| *v != agreed_version)
         .map(|(file, spelling, v)| format!("{file}: {spelling} says {v}"))
         .collect();
     assert!(
         disagreeing.is_empty(),
-        "the rust-fs-core pin disagrees across the files that declare it. \
-         {}: {} says {agreed}, but {disagreeing:?}. A bump has to move every \
-         one of them.",
-        declared[0].0,
-        declared[0].1,
+        "the rust-fs-core version disagrees between the lockfiles. {}: {} says \
+         {agreed_version}, but {disagreeing:?}. A bump has to move both.",
+        versions[0].0,
+        versions[0].1,
+    );
+    let not_latest: Vec<String> = refs
+        .iter()
+        .filter(|(_, _, v)| *v != "latest")
+        .map(|(file, spelling, v)| format!("{file}: {spelling} says {v}"))
+        .collect();
+    assert!(
+        not_latest.is_empty(),
+        "every sibling ref must be `latest`, the tag core's release moves; \
+         {not_latest:?} is a fixed ref that will go stale."
     );
 }
 

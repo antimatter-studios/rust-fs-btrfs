@@ -290,10 +290,21 @@ fn needs_of(job: &Yaml) -> Vec<String> {
 /// So the workflow must call core's at a full commit SHA (a tag can be
 /// moved), after the gate and after `publish` (one job creates the
 /// release), granting the three writes the attach job needs, with
-/// `core-ref` the core tag `pin` names and `toolchain` the one
-/// `toolchain` names -- and no job here may attest tarballs of its own.
-fn release_cli_gaps(yaml: &str, pin: &str, toolchain: &str) -> Vec<String> {
+/// `core-ref` the ref its own `env` names -- `with:` cannot read `env`, so
+/// the call repeats it -- and `toolchain` the one `toolchain` names -- and
+/// no job here may attest tarballs of its own.
+fn release_cli_gaps(yaml: &str, toolchain: &str) -> Vec<String> {
     let doc = load(yaml);
+    // The ref this workflow checks the sibling out at for its own jobs. The
+    // call below cannot read it, so it repeats it, and the two are one value:
+    // tests/ci_profile.rs holds every ref in this repository to `latest`, and
+    // this holds the repeat to the one it repeats.
+    let env_ref = doc
+        .as_mapping_get("env")
+        .and_then(|e| e.as_mapping_get("FS_CORE_REF"))
+        .and_then(Yaml::as_str)
+        .unwrap_or("")
+        .to_owned();
     let jobs = doc
         .as_mapping_get("jobs")
         .and_then(Yaml::as_mapping)
@@ -354,9 +365,10 @@ fn release_cli_gaps(yaml: &str, pin: &str, toolchain: &str) -> Vec<String> {
                 .to_owned()
         };
         let core_ref = input("core-ref");
-        if core_ref != format!("v{pin}") {
+        if core_ref != env_ref {
             gaps.push(format!(
-                "job {name} passes core-ref {core_ref:?}, not v{pin}, the rust-fs-core Cargo.lock resolves"
+                "job {name} passes core-ref {core_ref:?}, not {env_ref:?}, the FS_CORE_REF this \
+                 workflow's own env names"
             ));
         }
         let called_with = input("toolchain");
@@ -436,24 +448,6 @@ fn release_gate_gaps(yaml: &str, ci: &str) -> Vec<String> {
     gaps
 }
 
-/// The version of `rust-fs-core` this crate is built against: the one
-/// Cargo.lock resolves. Cargo.toml names a range (`version = "0"`), so the
-/// lock is where the exact version lives, and core-ref must name its tag.
-fn am_fs_core_pin() -> String {
-    let lock = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"))
-        .expect("read Cargo.lock");
-    lock.split("[[package]]")
-        .filter(|entry| entry.lines().any(|l| l.trim() == "name = \"rust-fs-core\""))
-        .find_map(|entry| {
-            entry
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("version = \""))
-                .and_then(|r| r.split_once('"'))
-                .map(|(v, _)| v.to_owned())
-        })
-        .expect("Cargo.lock resolves rust-fs-core")
-}
-
 /// The `channel` rust-toolchain.toml pins.
 fn pinned_toolchain() -> String {
     let file =
@@ -468,7 +462,7 @@ fn pinned_toolchain() -> String {
 
 #[test]
 fn the_release_workflow_ships_the_tarballs_through_cores_release_cli() {
-    let gaps = release_cli_gaps(&workflow(), &am_fs_core_pin(), &pinned_toolchain());
+    let gaps = release_cli_gaps(&workflow(), &pinned_toolchain());
     assert!(
         gaps.is_empty(),
         "{WORKFLOW} must ship the command-line tarballs by calling rust-fs-core's \
@@ -566,6 +560,7 @@ fn the_release_cli_reader_discriminates() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let good = format!(
         "permissions:\n  contents: read\n\
+         env:\n  FS_CORE_REF: v0.2.23\n\
          jobs:\n  test:\n    steps:\n      - run: chore test\n\
          \x20 publish:\n    needs: test\n    steps:\n      - run: cargo publish\n\
          \x20 cli:\n    needs: [test, publish]\n\
@@ -573,7 +568,7 @@ fn the_release_cli_reader_discriminates() {
          \x20   uses: {CORE_RELEASE_CLI}{sha} # v0.2.23\n\
          \x20   with:\n      core-ref: v0.2.23\n      toolchain: 1.95.0\n"
     );
-    let gaps = |yaml: &str| release_cli_gaps(yaml, "0.2.23", "1.95.0");
+    let gaps = |yaml: &str| release_cli_gaps(yaml, "1.95.0");
     assert_eq!(gaps(&good), Vec::<String>::new(), "{good}");
     let expect = |yaml: String, want: &str| {
         let found = gaps(&yaml);
@@ -603,6 +598,10 @@ fn the_release_cli_reader_discriminates() {
     }
     expect(
         good.replace("core-ref: v0.2.23", "core-ref: v0.2.18"),
+        "passes core-ref",
+    );
+    expect(
+        good.replace("  FS_CORE_REF: v0.2.23\n", ""),
         "passes core-ref",
     );
     expect(

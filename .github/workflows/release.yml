@@ -18,14 +18,12 @@ env:
   # host and estimates 384 MiB for QEMU, leaving 1664 MiB for the guest.
   FLTH_SHARED_MEMORY: 1664M
   FLTH_SHARED_CPUS: "4"
-  # The rust-fs-core release this crate is built against and publishes
-  # with: the release-cli call below repeats it as `core-ref`, because a
-  # reusable workflow's `with:` cannot read `env`, and
-  # tests/ci_profile.rs holds the two to Cargo.toml. The publishing
-  # job's sibling checkout is not this release: it is core's `main`, from
-  # FS_CORE_SCRIPTS_REF in chores.yml, so the package script it runs
-  # exists there.
-  FS_CORE_REF: v0.5.2
+  # `latest` for every core ref (owner): the tag moves with core's own
+  # release, so it follows the newest release without being re-pointed. The
+  # release-cli call below repeats it as `core-ref`, because a reusable
+  # workflow's `with:` cannot read `env`. Cargo.toml names the crate's
+  # version as the range "0.5".
+  FS_CORE_REF: latest
 
 jobs:
   verify-tag-gate:
@@ -101,8 +99,9 @@ jobs:
   #   gh attestation verify <tarball> --repo antimatter-studios/rust-fs-btrfs \
   #       --signer-workflow antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml
   #
-  # `with:` cannot read `env`, so core-ref repeats FS_CORE_REF above;
-  # tests/ci_profile.rs holds the two, and Cargo.toml's pin, to one version.
+  # `with:` cannot read `env`, so core-ref repeats FS_CORE_REF above; both
+  # are `latest`, the tag core's release moves, and Cargo.toml names the
+  # crate's version as the range "0.5".
   # The toolchain is rust-toolchain.toml's, so the release binary is built
   # by the compiler the branch gate checked.
   cli:
@@ -113,7 +112,7 @@ jobs:
       attestations: write
     uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@8363514b6564b271cd72a6c845c91e2e62f7e6d4 # v0.5.2
     with:
-      core-ref: v0.5.2
+      core-ref: latest
       toolchain: 1.95.0
 
   publish-gate:
