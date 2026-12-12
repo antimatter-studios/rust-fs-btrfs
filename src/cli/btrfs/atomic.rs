@@ -45,10 +45,6 @@
 //!   call to change them afterwards), so the replacement would silently
 //!   lose them or gain others;
 //! - a path inside a subvolume or snapshot, as plain `write` refuses it;
-//! - a NODATACOW file given any bytes: its replacement would be NODATACOW
-//!   too, taken from its directory, and this library writes a NODATACOW
-//!   file only over extents it already has, so it cannot fill a new one
-//!   (rust-fs-btrfs#900);
 //! - a path ending in `/`, which names a directory.
 //!
 //! The rename itself can still refuse after staging, when the old file's
@@ -122,10 +118,9 @@ fn split(path: &[u8]) -> Result<(&[u8], &[u8]), CliError> {
     })
 }
 
-/// Everything `--atomic` checks, on a read-only mount, for `len` new
-/// bytes: every refusal is made here, so a refused write never opens the
-/// image for writing.
-pub fn plan(fs: &Filesystem, path: &[u8], len: u64) -> Result<Plan, CliError> {
+/// Everything `--atomic` checks, on a read-only mount: every refusal is
+/// made here, so a refused write never opens the image for writing.
+pub fn plan(fs: &Filesystem, path: &[u8]) -> Result<Plan, CliError> {
     let (dir_path, name) = split(path)?;
     if name == b"." || name == b".." {
         return Err(CliError::usage(format!("{}: names no file", show(path))));
@@ -174,14 +169,6 @@ pub fn plan(fs: &Filesystem, path: &[u8], len: u64) -> Result<Plan, CliError> {
             show(path),
             old.flags,
             takes
-        )));
-    }
-    if old.flags & INODE_NODATACOW != 0 && len > 0 {
-        return Err(CliError::refused(format!(
-            "--atomic: {} is NODATACOW, and this library cannot yet write the data of the \
-             new NODATACOW file that would replace it (rust-fs-btrfs#900); plain write \
-             overwrites it in place; nothing was written",
-            show(path)
         )));
     }
     let xattrs = fs.list_xattrs(old.ino).map_err(|e| btrfs_error(path, e))?;
@@ -342,7 +329,7 @@ pub fn write_atomic(target: &OsString, offset: u64, path: &[u8]) -> Result<Outco
     let mut data = Vec::new();
     std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut data)
         .map_err(|e| CliError::failed(format!("read stdin: {e}")))?;
-    let plan = plan(&device::mount(target, offset)?, path, data.len() as u64)?;
+    let plan = plan(&device::mount(target, offset)?, path)?;
     replace(
         device::open_rw(target, offset)?,
         &plan,
