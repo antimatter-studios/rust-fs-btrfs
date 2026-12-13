@@ -178,11 +178,16 @@ impl Scratch {
 
     /// A volume made with `mkfs.btrfs -O features`.
     fn with_features(name: &str, features: &str) -> Self {
+        Self::sized(name, features, 512 << 20)
+    }
+
+    /// A volume of `bytes`, made with `mkfs.btrfs -O features`.
+    fn sized(name: &str, features: &str, bytes: u64) -> Self {
         let dir = unique_temp_path(name);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");
         std::fs::File::create(&image)
-            .and_then(|f| f.set_len(512 << 20))
+            .and_then(|f| f.set_len(bytes))
             .unwrap();
         let made = oracle("mkfs.btrfs")
             .args(["-q", "-f", "-s", "4096", "-n", "16384", "-O", features])
@@ -1112,4 +1117,55 @@ fn partial_sectors_still_refused_write_nothing() {
         );
     }
     digests_clean(&image, "after everything was refused");
+}
+
+/// A preallocation longer than the 256 MiB the kernel allocates at once (#815,
+/// RANGE-03): the twin the kernel preallocates through its own `fallocate`
+/// leaves the same items, so the split lands where the kernel puts it, on an
+/// image large enough to hold both twins' extents.
+///
+/// The twins need a data block group to be preallocated in, and nothing makes
+/// one on the way: `mkfs.btrfs` leaves a single 8 MiB group, and the ABI
+/// reports that "allocating a new block group is not implemented" rather than
+/// making one, which is what its first run on this image said. So the guest
+/// allocates and frees 400 MiB before the twins exist: the kernel makes the
+/// group for that file, and deleting the file leaves the whole group free —
+/// more than the 256 MiB the ABI asks for first, with the 44 MiB after it
+/// still in the same run. The image is 8 GiB so that this holds where a
+/// kernel sizes a data chunk at a tenth of the device (832 MiB here): a 2 GiB
+/// image has a 208 MiB group, smaller than the 256 MiB the first piece needs.
+#[test]
+fn a_preallocation_over_256_mib_splits_where_the_kernel_splits_it() {
+    let scratch = Scratch::sized("fallocate-oversize", "no-holes", 8 << 30);
+    let image = scratch.image();
+    guest_kernel_write_ok(
+        &image,
+        "a data block group for the twins",
+        "cd \"$MNT\"\nfallocate -l 400M fill && rm fill\n: > a0\n: > k0\nsync",
+    );
+    let len = 300 << 20;
+    let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+    assert!(!fs.is_null(), "mount_rw: {}", last_error());
+    let code = fallocate(fs, "/a0", 0, 0, len);
+    let said = last_error();
+    unsafe { fs_btrfs_umount(fs) };
+    assert_eq!(code, 0, "300 MiB from a hole: {said}");
+    digests_clean(&image, "after the ABI's preallocation");
+
+    guest_kernel_write_ok(
+        &image,
+        "the kernel's own fallocate",
+        &format!("cd \"$MNT\"\n{}sync", kernel_command(0, 0, len, "k0")),
+    );
+    digests_clean(&image, "after the kernel's own fallocate");
+
+    let seen = kernel_reads(&image, &["a0".to_string(), "k0".to_string()]);
+    assert_eq!(
+        seen[0].2, seen[1].2,
+        "the kernel reads the twins differently"
+    );
+    let tree = dump_tree(Path::new(&image), "5");
+    let (ours, kernel) = (shape(&tree, seen[0].1), shape(&tree, seen[1].1));
+    assert_eq!(ours, kernel, "ours {ours:#?}\nkernel {kernel:#?}");
+    assert!(kernel.len() >= 3, "the kernel made one extent: {kernel:#?}");
 }
