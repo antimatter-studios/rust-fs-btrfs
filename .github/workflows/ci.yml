@@ -668,14 +668,35 @@ jobs:
             !test-disks/*.sh
           key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
       # TARRED, AND `--sparse` IS NOT OPTIONAL. These images total about
-      # ten gigabytes of address space and a few hundred megabytes of
-      # actual data: two 2 GiB populated filesystems, ten 400 MiB
-      # geometries, four 600 MiB compressing mounts. upload-artifact
-      # uploads files, not extents, so it would read and store every hole
-      # as zeroes. `tar --sparse` skips the holes on the way in, and the
-      # consumers below restore them on the way out.
+      # 38 GiB of address space and a few hundred megabytes of actual data:
+      # two 2 GiB populated filesystems, ten 400 MiB geometries, four
+      # 600 MiB compressing mounts. upload-artifact uploads files, not
+      # extents, so it would read and store every hole as zeroes. `tar
+      # --sparse` skips the holes on the way in, and the consumers below
+      # restore them on the way out.
+      #
+      # THE HOLES ARE PUNCHED BACK FIRST. `tar --sparse` finds holes with
+      # SEEK_HOLE, and a cache hit has none: actions/cache restores every
+      # zero as a written block. Packed from that, the archive held no
+      # sparse member, and each consumer's unpack wrote 38 GiB, which the
+      # kubelet evicts from the gate pool's 20 GiB `work` volume (the cli
+      # job, three times on 2026-12-13, no log). `fallocate --dig-holes`
+      # turns the zero runs back into holes without changing a byte (the
+      # sums below are taken after it): measured on run 49006828361's set,
+      # 38 GiB written became 315863040 bytes (302 MiB). The step refuses,
+      # by name, a set whose written blocks pass 2 GiB, which still leaves
+      # that volume room for the build beside it.
       - name: Pack the fixtures, holes and all
         run: |
+          set -euo pipefail
+          find test-disks -type f ! -name '*.sh' -exec fallocate --dig-holes {} \;
+          written="$(du -s --block-size=1 test-disks | cut -f1)"
+          echo "fixtures: $(du -s --apparent-size --block-size=1 test-disks | cut -f1) bytes of address space, $written bytes written"
+          limit=$((2 * 1024 * 1024 * 1024))
+          if [ "$written" -gt "$limit" ]; then
+            echo "::error::the fixtures write $written bytes unpacked, over the $limit (2 GiB) they may take on the gate pool's 20 GiB work volume; an image is written where it should be a hole"
+            exit 1
+          fi
           tar --sparse -czf fixtures.tar.gz -C test-disks .
           (
             cd test-disks
