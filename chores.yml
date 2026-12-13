@@ -368,8 +368,9 @@ vars:
   # so a runner with no udev daemon passes setup.
   # latest: follow the harness's moving tag (owner policy, 2026-12-04), so no
   # pull request pins a release; the install-virtiofsd refs in
-  # .github/workflows say @latest too. `chore siblings` fetches the commit in
-  # LINUX_HARNESS_SHA when it is set, else the tag's commit now. No cache key
+  # .github/workflows say @latest too. `chore siblings` fetches the tag and
+  # checks out the commit in LINUX_HARNESS_SHA when it is set (failing if the
+  # tag does not carry it), else the tag's commit now. No cache key
   # here holds this ref; one that did would have to key on that commit.
   LINUX_HARNESS_REF: latest
 
@@ -443,18 +444,41 @@ tasks:
           fs-linux-test-harness '{{.LINUX_HARNESS_URL}}' '{{.LINUX_HARNESS_REF}}' \
         | while IFS="$(printf '\t')" read -r name url ref; do
             dir="$siblings_root/$name"
-            # A moving tag can name one commit for a whole run.
-            if [ "$name" = fs-linux-test-harness ] && [ "$ref" = latest ] &&
-               [ -n "${LINUX_HARNESS_SHA:-}" ]; then
-              ref="$LINUX_HARNESS_SHA"
-            fi
+            # THE PIN IS FETCHED BY THE REF IT NAMES, NEVER BY A BARE COMMIT.
+            # A remote that serves its refs but refuses a reachable commit
+            # asked for by id -- a mirror with uploadpack.allowReachableSHA1InWant
+            # off -- answers "upload-pack: not our ref" (rust-fs-core#628). The
+            # pin lands in refs/chore/pin, forced, so the checks below can
+            # always name it. LINUX_HARNESS_SHA (one harness commit for a whole
+            # run, resolved from the tag) is then proven to be in the tag's
+            # history and becomes the pin; one the tag does not carry fails,
+            # naming both, instead of booting a guest from whatever the tag holds.
+            fetch_pin() {
+              if [ "$ref" = latest ]; then
+                if ! git -C "$dir" fetch --quiet --force origin '+refs/tags/latest:refs/chore/pin'; then
+                  echo "siblings: $name has no refs/tags/latest at $url" >&2
+                  return 1
+                fi
+              else
+                git -C "$dir" fetch --quiet --force origin "$ref:refs/chore/pin" || return 1
+              fi
+              if [ "$name" = fs-linux-test-harness ] && [ "$ref" = latest ] &&
+                 [ -n "${LINUX_HARNESS_SHA:-}" ]; then
+                tagged="$(git -C "$dir" rev-parse --verify 'refs/chore/pin^{commit}')"
+                if ! git -C "$dir" merge-base --is-ancestor "$LINUX_HARNESS_SHA" "$tagged" 2>/dev/null; then
+                  echo "siblings: expected $name at $LINUX_HARNESS_SHA (LINUX_HARNESS_SHA), but refs/tags/latest is $tagged, which does not carry it" >&2
+                  return 1
+                fi
+                git -C "$dir" update-ref refs/chore/pin "$LINUX_HARNESS_SHA"
+              fi
+            }
             # -e, not -d: a worktree's .git is a FILE naming its gitdir, and every
             # working copy here is a worktree, a pinned sibling included.
             if [ ! -e "$dir/.git" ]; then
               echo "siblings: cloning $name at $ref"
               git init --quiet "$dir"
               git -C "$dir" remote add origin "$url"
-              git -C "$dir" fetch --quiet origin "$ref"   # not --depth 1: merge-base needs history
+              fetch_pin || exit 1   # not --depth 1: merge-base needs history
               # ON A BRANCH, AND THEN THROUGH THE SAME FLOOR CHECK AS EVERY OTHER
               # CHECKOUT. This used to `checkout FETCH_HEAD` -- detached -- and
               # `continue` past the check below. Nothing showed while the pin stood
@@ -464,7 +488,7 @@ tasks:
               # keeps the checkout exactly where CI needs it and lets a later raise
               # fast-forward it like any other. -B, because `git init` may already
               # have named an unborn `main`.
-              git -C "$dir" checkout --quiet -B main FETCH_HEAD
+              git -C "$dir" checkout --quiet -B main refs/chore/pin
             fi
             if [ -n "$(git -C "$dir" status --porcelain)" ]; then
               echo "siblings: $name has uncommitted changes -- refusing to move it." >&2
@@ -480,7 +504,7 @@ tasks:
             # tags at all, which is exactly when the floor check matters.
             # Fetched into a ref of our own, forced, so it is always present and
             # always current.
-            git -C "$dir" fetch --quiet --force origin "$ref:refs/chore/pin"
+            fetch_pin || exit 1
             # THE PIN IS A FLOOR, NOT A TARGET, AND THE SIBLING STAYS ON A BRANCH.
             #
             # This used to compare HEAD with the pinned ref and check out the ref
@@ -1052,10 +1076,15 @@ tasks:
     # And ci-outcomes-kept.sh's four lines and 226 bytes: the guard that
     # keeps every tier's outcome lists for 90 days (#848), so the merged
     # measurement is 454 lines and 23231 bytes -- still under this ceiling.
+    # siblings-fetch-by-ref.sh adds five ok lines, the refusal's message and
+    # a PASS line: 45 lines and 1947 bytes on top of the measurement above,
+    # from CI run 49000683949. The merged measurement is 499 lines and
+    # 25178 bytes, and the ceiling keeps the same headroom as the two rows
+    # before it: 25% over the lines and 14% over the bytes.
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 513 26226 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 623 28703 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
