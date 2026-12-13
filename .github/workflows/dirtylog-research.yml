@@ -15,6 +15,8 @@ on:
     paths:
       - test-disks/research/dirtylog-research.sh
       - test-disks/research/hashed-log-fixture.sh
+      - src/log_tree.rs
+      - tests/kernel_510/**
       - scripts/vm-setup-research.sh
       - fs-linux-test-harness.debian-11.toml
       - .github/workflows/dirtylog-research.yml
@@ -157,6 +159,27 @@ jobs:
               echo "::error::hashed-log-fixture.sh exited $status on $GUEST"
               exit 1 ;;
           esac
+      # REPLAY-02's twin (#817): the fixture 5.10 just made, replayed by
+      # 5.10 itself and by this crate, must be the same volume to the
+      # kernel and pass btrfs check. Only 5.10 makes the fixture.
+      - name: Install Rust
+        if: matrix.guest == 'debian-11'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: chore tools
+        if: matrix.guest == 'debian-11'
+        run: chore tools
+      - name: This crate replays the hashed-range log as 5.10 does
+        if: matrix.guest == 'debian-11'
+        run: |
+          mkdir -p test-disks/dirtylog
+          cp --sparse=always research-out/hashed/btrfs-dirty-log-hashed.img test-disks/dirtylog/
+          cp research-out/hashed/btrfs-dirty-log-hashed.logdump test-disks/dirtylog/
+          . ../fs-linux-test-harness/scripts/vm-session.sh
+          scripts/test.sh --locked --profile test --features kernel-510-research-tests \
+            --test hashed_log_replay_kernel -- --show-output 2>&1 | tee research-out/hashed-twin.log
+          grep -q 'test result: ok. 1 passed' research-out/hashed-twin.log
       - name: Keep the dumps
         if: always()
         uses: actions/upload-artifact@v4

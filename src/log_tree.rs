@@ -525,6 +525,11 @@ impl Filesystem {
     ///   A regular file the log does not hold, losing one name of several,
     ///   drops that name's `INODE_REF` record and one link (#411).
     ///   A logged name the directory lacks is added.
+    ///   A hashed range (`DIR_LOG_ITEM`), which kernels before 5.17
+    ///   log beside the index range (#817), is replayed by the same names:
+    ///   its logged `DIR_ITEM` entries must be the hashed twins of the
+    ///   logged names, and each committed hashed entry in it that the log
+    ///   lacks must be one the index range removes.
     /// - **Inodes logged only to say they exist** (generation 0) keep
     ///   their committed item; their logged references are their names,
     ///   each new one named by a logged entry and a committed one kept
@@ -1042,15 +1047,43 @@ impl Filesystem {
                 for &d in dirs.iter().chain(&new_dirs) {
                     let created_dir = new_dirs.contains(&d);
                     let mut ranges = Vec::new();
+                    // Ranges over name hashes (`DIR_LOG_ITEM`), which kernels
+                    // before 5.17 log beside the index ranges (#817), and the
+                    // logged `DIR_ITEM` entries in them.
+                    let mut hashed_ranges = Vec::new();
+                    let mut logged_hashed: Vec<&LogItem> = Vec::new();
                     for item in top.items.iter().filter(|i| i.key.objectid == d) {
                         match item.key.key_type {
                             INODE_ITEM_KEY | INODE_REF_KEY | DIR_INDEX_KEY => {}
                             DIR_LOG_INDEX_KEY if item.data.len() == 8 => {
                                 ranges.push((item.key.offset, le64(&item.data, 0)));
                             }
+                            DIR_LOG_ITEM_KEY if item.data.len() == 8 => {
+                                hashed_ranges.push((item.key.offset, le64(&item.data, 0)));
+                            }
+                            dir::DIR_ITEM_KEY => logged_hashed.push(item),
                             _ => return Err(Error::DirtyLog),
                         }
                     }
+                    // The kernel replays a hashed range by the same rule as an
+                    // index range: a committed name in it that the log lacks
+                    // is removed, a logged one is kept or added. Replay here
+                    // removes and adds by index, deleting or putting each
+                    // name's hashed item with it; a hashed range is taken
+                    // only where it says no more than that (checked below).
+                    // One without an index range of the same directory, as
+                    // no kernel writes, is still refused.
+                    if !hashed_ranges.is_empty() && ranges.is_empty() {
+                        return Err(Error::DirtyLog);
+                    }
+                    if !logged_hashed.is_empty() && hashed_ranges.is_empty() {
+                        return Err(Error::DirtyLog);
+                    }
+                    let in_hashed =
+                        |hash: u64| hashed_ranges.iter().any(|&(a, b)| a <= hash && hash <= b);
+                    // The hashed items replay by index deletes and puts.
+                    let mut hashed_deleted: BTreeSet<u64> = BTreeSet::new();
+                    let mut hashed_put: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
                     if created_dir {
                         // Nothing of a directory the log creates is committed;
                         // its references were put with the names above.
@@ -1105,6 +1138,7 @@ impl Filesystem {
                         }
                         edits.push(ItemEdit::Delete(c.key));
                         edits.push(ItemEdit::Delete(by_hash));
+                        hashed_deleted.insert(by_hash.offset);
                         delta -= 2 * entry.name.len() as i64;
                         let child = entry.ino;
                         if logged_inodes.contains(&child) {
@@ -1228,7 +1262,48 @@ impl Filesystem {
                         }
                         edits.push(put(by_hash, item.data.clone()));
                         edits.push(put(item.key, item.data.clone()));
+                        hashed_put.insert(by_hash.offset, item.data.clone());
                         delta += 2 * entry.name.len() as i64;
+                    }
+                    // Each logged hashed entry is in a hashed range and is
+                    // either the committed item at its key, unchanged, or the
+                    // one an added name put there.
+                    for item in &logged_hashed {
+                        let hash = item.key.offset;
+                        if !in_hashed(hash) {
+                            return Err(Error::DirtyLog);
+                        }
+                        let committed = tree.search(root, &item.key)?.map(|c| c.data);
+                        let kept = !hashed_deleted.contains(&hash)
+                            && committed.as_ref() == Some(&item.data);
+                        if !kept && hashed_put.get(&hash) != Some(&item.data) {
+                            return Err(Error::DirtyLog);
+                        }
+                    }
+                    if !hashed_ranges.is_empty() {
+                        // Every added name is in the log by hash too, as the
+                        // kernel logs both items of a name.
+                        for (hash, data) in &hashed_put {
+                            if !logged_hashed
+                                .iter()
+                                .any(|i| i.key.offset == *hash && i.data == *data)
+                            {
+                                return Err(Error::DirtyLog);
+                            }
+                        }
+                        // A committed hashed item in a hashed range that the
+                        // log lacks is one the index replay removed.
+                        if !created_dir {
+                            for c in tree.find_all(root, d, dir::DIR_ITEM_KEY)? {
+                                let hash = c.key.offset;
+                                if in_hashed(hash)
+                                    && !logged_hashed.iter().any(|i| i.key.offset == hash)
+                                    && !hashed_deleted.contains(&hash)
+                                {
+                                    return Err(Error::DirtyLog);
+                                }
+                            }
+                        }
                     }
                     let at = key(d, INODE_ITEM_KEY, 0);
                     let logged = top

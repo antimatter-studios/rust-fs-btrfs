@@ -58,6 +58,9 @@ cli = ["dep:clap", "rust-fs-core/cli"]
 # (kernel 6.12) and fail on the Debian 12 one every other tier boots.
 # `chore test:kernel-new` turns it on; see the [[test]] targets below.
 kernel-new-tests = []
+# Builds tests/kernel_510/, which only the Dirty-log research workflow's
+# Debian 11 (5.10) job runs, after it makes their fixture (#817).
+kernel-510-research-tests = []
 
 [dependencies]
 # Btrfs lets the volume pick its metadata hash at mkfs time, so a reader
@@ -127,6 +130,13 @@ path = "tests/fuzz_decoders.rs"
 name = "simple_quota_owner_kernel"
 path = "tests/kernel_new/simple_quota_owner_kernel.rs"
 required-features = ["kernel-new-tests"]
+
+# The Debian 11 guest and its hashed-range fixture exist only in the
+# Dirty-log research workflow (#817).
+[[test]]
+name = "hashed_log_replay_kernel"
+path = "tests/kernel_510/hashed_log_replay_kernel.rs"
+required-features = ["kernel-510-research-tests"]
 
 [dev-dependencies]
 # The test suite's one way in to a fixture, to a btrfs-progs tool and to
