@@ -178,11 +178,17 @@ impl Scratch {
 
     /// A volume made with `mkfs.btrfs -O features`.
     fn with_features(name: &str, features: &str) -> Self {
+        Self::sized(name, features, 512 << 20)
+    }
+
+    /// A volume of `bytes` made with `mkfs.btrfs -O features`. The image is
+    /// sparse, so a large one costs only what is written to it.
+    fn sized(name: &str, features: &str, bytes: u64) -> Self {
         let dir = unique_temp_path(name);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("fs.img");
         std::fs::File::create(&image)
-            .and_then(|f| f.set_len(512 << 20))
+            .and_then(|f| f.set_len(bytes))
             .unwrap();
         let made = oracle("mkfs.btrfs")
             .args(["-q", "-f", "-s", "4096", "-n", "16384", "-O", features])
@@ -1112,4 +1118,55 @@ fn partial_sectors_still_refused_write_nothing() {
         );
     }
     digests_clean(&image, "after everything was refused");
+}
+
+/// One preallocation longer than 256 MiB, on a volume whose first data block
+/// group holds both twins whole (mkfs makes it a tenth of the volume, here
+/// about 800 MiB). The kernel asks for at most 256 MiB per extent
+/// (`__btrfs_prealloc_file_range`), so the twin it changes is the place to see
+/// the split: the ABI's twin must have the same items, with the same lengths,
+/// and read back the same bytes.
+#[test]
+fn a_preallocation_over_256_mib_splits_where_the_kernel_splits() {
+    const M: u64 = 1 << 20;
+    let scratch = Scratch::sized("fallocate-split", "no-holes", 8 << 30);
+    let image = scratch.image();
+    let len = 256 * M + 64 * K;
+    guest_kernel_write_ok(&image, "the twins", "cd \"$MNT\"\n: > a\n: > k\nsync\n");
+
+    let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+    assert!(!fs.is_null(), "mount_rw: {}", last_error());
+    assert_eq!(fallocate(fs, "/a", 0, 0, len), 0, "{}", last_error());
+    unsafe { fs_btrfs_umount(fs) };
+    digests_clean(&image, "after the ABI's preallocation");
+
+    guest_kernel_write_ok(
+        &image,
+        "the kernel's own fallocate",
+        &format!("cd \"$MNT\"\n{}sync\n", kernel_command(0, 0, len, "k")),
+    );
+    digests_clean(&image, "after the kernel's own fallocate");
+
+    let seen = kernel_reads(&image, &["a".into(), "k".into()]);
+    assert_eq!(seen[0].2, seen[1].2, "the twins read back different bytes");
+    let tree = dump_tree(Path::new(&image), "5");
+    let (ours, kernel) = (shape(&tree, seen[0].1), shape(&tree, seen[1].1));
+    assert_eq!(ours, kernel, "ours and the kernel's items differ");
+    let extents: Vec<&String> = kernel.iter().filter(|l| l.starts_with("at ")).collect();
+    assert_eq!(
+        extents.len(),
+        2,
+        "the kernel did not split the preallocation in two, so this twin proves nothing: {kernel:#?}"
+    );
+    assert!(
+        extents[0].ends_with(&format!("len {}", 256 * M)),
+        "the kernel's first extent is not 256 MiB: {kernel:#?}"
+    );
+
+    guest_kernel_write_ok(
+        &image,
+        "the kernel deletes the twins",
+        "cd \"$MNT\"\nrm a k\nsync",
+    );
+    assert_btrfs_check_clean(Path::new(&image), "after the kernel deleted the twins");
 }
