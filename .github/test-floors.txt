@@ -189,7 +189,9 @@ fallocate_partial_sector  8
 # through a selected subvolume's handle: three executed in the guest (#735).
 # Partial sectors, hole-to-hole ranges and their refusals: three more (#815).
 # A preallocation over 256 MiB against the kernel's split: one more (#815).
-fallocate_edges_kernel    8
+# Free data space left only in pieces, refused where the kernel splits it:
+# one more (#815).
+fallocate_edges_kernel    9
 fixture_magic_validation  8
 fixtures_present          2
 format_support_matrix     4

@@ -1169,3 +1169,89 @@ fn a_preallocation_over_256_mib_splits_where_the_kernel_splits_it() {
     assert_eq!(ours, kernel, "ours {ours:#?}\nkernel {kernel:#?}");
     assert!(kernel.len() >= 3, "the kernel made one extent: {kernel:#?}");
 }
+
+/// Free data space that adds up to more than a preallocation asks for, but
+/// lies in pieces no one of which holds it, is refused before anything is
+/// written, where the kernel splits the extent across the pieces (RANGE-03,
+/// #815). The kernel's own `fallocate` on the same image afterwards is the
+/// control: it must succeed with more than one extent, or the volume was not
+/// fragmented and the refusal proves nothing.
+#[test]
+fn free_space_only_in_pieces_is_refused_and_changes_nothing() {
+    const M: u64 = 1 << 20;
+    let len = 8 * M;
+    let scratch = Scratch::new("fallocate-edges-fragmented");
+    let image = scratch.image();
+    // Fill the volume with 1 MiB files, each written out before the next so
+    // they lie in order, then delete every other one: the data block groups
+    // are left with 1 MiB gaps between the files that remain.
+    guest_kernel_write_ok(
+        &image,
+        "free data space in 1 MiB pieces",
+        "cd \"$MNT\"\n: > a\n: > k\nsync\n\
+         n=0\n\
+         while dd if=/dev/zero of=f$n bs=1M count=1 conv=fsync status=none 2>/dev/null; do n=$((n+1)); done\n\
+         rm -f f$n\nsync\n\
+         i=0\nwhile [ $i -lt $n ]; do rm f$i; i=$((i+2)); done\nsync\n",
+    );
+    let df = guest_kernel_read_ok(
+        &image,
+        "the data space left",
+        "btrfs filesystem df -b \"$MNT\" | grep '^Data'",
+    );
+    let field = |name: &str| -> u64 {
+        df.split(&format!("{name}="))
+            .nth(1)
+            .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("no {name}= in {df:?}"))
+    };
+    let free = field("total") - field("used");
+    assert!(
+        free >= 2 * len,
+        "only {free} free data bytes, so a refusal would not be about pieces: {df}"
+    );
+
+    let before_image = sha256_file(&image).unwrap();
+    let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
+    assert!(!fs.is_null(), "mount_rw: {}", last_error());
+    assert_eq!(
+        fallocate(fs, "/a", 0, 0, len),
+        -1,
+        "{len} bytes were preallocated, so no 1 MiB gaps were left and this proves nothing"
+    );
+    assert_eq!(fs_btrfs_last_errno(), ENOTSUP, "{}", last_error());
+    assert!(
+        last_error().contains("contiguous free bytes"),
+        "refused for another reason than space in pieces: {}",
+        last_error()
+    );
+    assert!(read(fs, "/a").is_empty(), "the refused file has data");
+    unsafe { fs_btrfs_umount(fs) };
+    assert_eq!(
+        before_image,
+        sha256_file(&image).unwrap(),
+        "refusing space in pieces wrote to the image"
+    );
+    digests_clean(&image, "after space in pieces was refused");
+
+    guest_kernel_write_ok(
+        &image,
+        "the kernel's own fallocate over the pieces",
+        &format!("cd \"$MNT\"\n{}sync\n", kernel_command(0, 0, len, "k")),
+    );
+    digests_clean(&image, "after the kernel's own fallocate over the pieces");
+    let seen = kernel_reads(&image, &["a".into(), "k".into()]);
+    let tree = dump_tree(Path::new(&image), "5");
+    let ours = shape(&tree, seen[0].1);
+    assert!(
+        ours.len() == 1 && ours[0].starts_with("size 0 nbytes 0 "),
+        "the refused file was changed: {ours:#?}"
+    );
+    let kernel = shape(&tree, seen[1].1);
+    let extents = kernel.iter().filter(|l| l.starts_with("at ")).count();
+    assert!(
+        extents > 1,
+        "the kernel preallocated {len} bytes in one extent, so the volume was not in pieces: {kernel:#?}"
+    );
+}
