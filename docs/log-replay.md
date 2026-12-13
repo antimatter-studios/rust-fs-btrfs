@@ -31,12 +31,13 @@ kernel then reads. The fixtures are the `dirtylog` recipes in
 | A stale `nbytes` in a logged inode | `a_log_whose_inode_holds_a_stale_nbytes_replays_as_the_kernel_does` |
 | A write inside part of a compressed extent | `a_write_inside_a_compressed_extent_replays_as_the_kernel_does` |
 | One name removed from a file that keeps others (`INODE_REF`) | `a_name_whose_inode_keeps_another_is_removed_as_the_kernel_does` |
+| A directory range over name hashes (`DIR_LOG_ITEM`) beside its index range, as 5.10 writes it | `a_kernel_made_hashed_range_log_replays_as_the_kernel_does` (`kernel_510/hashed_log_replay_kernel.rs`, Dirty-log research workflow, Debian 11) |
 
 ## Refused before any write, with a test
 
 | Shape | Test |
 | --- | --- |
-| A directory range over name hashes (`DIR_LOG_ITEM`) | `a_log_with_a_hashed_directory_range_is_refused_without_writing` (`log_tree_kernel.rs`) |
+| A directory range over name hashes (`DIR_LOG_ITEM`) with no index range of the same directory, which no kernel writes | `a_log_with_a_hashed_directory_range_is_refused_without_writing` (`log_tree_kernel.rs`) |
 | Logged data that does not match its logged checksums | `a_log_whose_data_disagrees_with_its_checksums_is_refused_without_writing` (`log_tree_kernel.rs`) |
 | A committed extended-reference name, removed from an inode logged only to say it exists | `an_exists_only_inode_losing_an_extended_reference_name_is_refused_without_writing` (`log_replay_removed_extref.rs`, constructed log) |
 | A name removed from a symbolic link or a device, FIFO or socket node that keeps other names | `a_link_or_node_keeping_another_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
@@ -112,9 +113,15 @@ The run is `.github/workflows/dirtylog-research.yml`, which runs
 [run 48441986946](https://github.com/antimatter-studios/rust-fs-btrfs/actions/runs/48441986946)
 counted the same keys in every shape on both guests.
 
-Replay still refuses a hashed range. A producer is now known, so supporting it
-needs a `dirtylog` fixture recipe on the Debian 11 guest, which fails unless the
-native `dump-tree` shows a `DIR_LOG_ITEM` key, and a replay compared with the
-kernel's on a second copy, with `btrfs check` on both. Until that exists the
-refusal and `a_log_with_a_hashed_directory_range_is_refused_without_writing`
-stay.
+Replay supports a hashed range as 5.10 writes it (#817): beside an index range
+of the same directory, its logged `DIR_ITEM` entries the hashed twins of the
+logged `DIR_INDEX` entries, and every committed hashed entry in it that the log
+lacks one the index range removes. Anything else in a hashed range is refused
+before a write. `test-disks/research/hashed-log-fixture.sh` makes the fixture on
+the Debian 11 guest and refuses, with no image, unless the native `dump-tree`
+shows a `DIR_LOG_ITEM` key (Debian 13 refuses, checked by the same workflow).
+`a_kernel_made_hashed_range_log_replays_as_the_kernel_does` then replays one copy
+with 5.10 and another with this crate, runs `btrfs check` on both and requires
+the kernel to see the same volume. A hashed range with no index range, as no
+kernel writes, is still refused by
+`a_log_with_a_hashed_directory_range_is_refused_without_writing`.
