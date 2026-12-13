@@ -9,7 +9,10 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -qq
-apt-get install -y -qq python3 util-linux curl >/dev/null
+# attr: the kernel oracle's report asks `getfattr` what a replay kept, and a
+# guest without it answers "no extended attributes" instead of naming the tool
+# it does not have.
+apt-get install -y -qq python3 util-linux curl attr >/dev/null
 modprobe loop
 modprobe btrfs
 
@@ -38,6 +41,16 @@ if ! echo "$static_progs_sha256  $static_progs_dir/btrfs.box" | sha256sum -c --s
 fi
 for tool in btrfs mkfs.btrfs; do
     ln -sfn btrfs.box "$static_progs_dir/$tool"
+done
+# THE KERNEL ORACLE SPAWNS THESE BY NAME. tests/support runs `btrfs device
+# scan --forget`, `btrfs check` and `mount -t btrfs` in this guest, and unlike
+# every other guest this one has no distribution btrfs-progs to answer them:
+# vm-setup.sh installs 7.1 in a directory of its own and keeps it off PATH so
+# that no existing answer moves, which on this guest is only a command that does
+# not exist. So the pinned build answers to its own name here as well, and the
+# oracle judges a replay with the same progs the fixture was made with.
+for tool in btrfs mkfs.btrfs; do
+    ln -sfn "$static_progs_dir/$tool" "/usr/local/bin/$tool"
 done
 uname -r
 "$static_progs_dir/btrfs" --version 2>&1 | sed -n 1p
