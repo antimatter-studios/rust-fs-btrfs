@@ -14,6 +14,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - test-disks/research/dirtylog-research.sh
+      - test-disks/research/hashed-log-fixture.sh
       - scripts/vm-setup-research.sh
       - fs-linux-test-harness.debian-11.toml
       - .github/workflows/dirtylog-research.yml
@@ -113,6 +114,38 @@ jobs:
             column -t -s $'\t' research-out/summary.tsv
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # THE HASHED-RANGE FIXTURE RECIPE (#817 REPLAY-02). It builds only when
+      # the kernel wrote a native DIR_LOG_ITEM, and refuses with exit 3
+      # otherwise. Debian 11 (5.10) must build it; Debian 13 (6.12) must
+      # refuse, which proves the refusal is live and not a recipe that always
+      # passes.
+      - name: The hashed-range fixture recipe builds on 5.10 and refuses on 6.12
+        env:
+          GUEST: ${{ matrix.guest }}
+        run: |
+          . ../fs-linux-test-harness/scripts/vm-session.sh
+          VM=../fs-linux-test-harness/scripts/vm.sh
+          share="$("$VM" share)"
+          mkdir -p "$share/hashed"
+          find "$share/hashed" -mindepth 1 -delete
+          set +e
+          "$VM" run "bash /repo/test-disks/research/hashed-log-fixture.sh /share/hashed"
+          status=$?
+          set -e
+          mkdir -p research-out/hashed
+          cp -R "$share/hashed/." research-out/hashed/
+          case "$GUEST:$status" in
+            debian-11:0)
+              test -s research-out/hashed/btrfs-dirty-log-hashed.img
+              grep -q 'DIR_LOG_ITEM' research-out/hashed/btrfs-dirty-log-hashed.logdump
+              echo "ok - 5.10 built the hashed-range fixture from a native DIR_LOG_ITEM" ;;
+            debian-13:3)
+              test ! -e research-out/hashed/btrfs-dirty-log-hashed.img
+              echo "ok - 6.12 wrote no DIR_LOG_ITEM and the recipe refused without an image" ;;
+            *)
+              echo "::error::hashed-log-fixture.sh exited $status on $GUEST"
+              exit 1 ;;
+          esac
       - name: Keep the dumps
         if: always()
         uses: actions/upload-artifact@v4
