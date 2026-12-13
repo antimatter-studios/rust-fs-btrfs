@@ -717,7 +717,18 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: test (x86_64, oracles and kernel in the VM)
     needs: [fixtures, test-gate]
-    runs-on: ${{ needs.test-gate.outputs.runner }}
+    # GITHUB-HOSTED, NOT THE GATE'S POOL (#946), for the reason `fixtures` is
+    # (#949): the fixtures it unpacks fill a 41 GiB workspace. The same
+    # artifact unpacked by test-arm64 on a hosted runner (run 49000943303)
+    # reports "cgroup peak memory 15884484608 bytes; wrote 42839003136 bytes;
+    # workspace 41059304372 bytes". The homelab-linux-x64-runner pods the gate
+    # picks have a 10 GiB `work` emptyDir, so the kubelet evicted the pod
+    # eleven minutes into "Unpack and verify the fixtures" (job 150721042456,
+    # "The self-hosted runner lost communication with the server", no log).
+    # The standard hosted runner has ~70 GB of disk and the nested KVM the
+    # harness VM needs. `test-gate` still decides WHETHER it runs, and the
+    # disk check before the unpack fails by name on a runner too small.
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     defaults:
       run:
@@ -783,6 +794,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
+      # A RUNNER TOO SMALL FAILS HERE, BY NAME (#946). On a volume without
+      # room the unpack does not fail: the pod is evicted and the log is lost.
+      # The sizes the archive lists are an upper bound (holes stay holes).
+      - name: The work volume holds the fixtures (disk)
+        run: bash scripts/fixtures-fit.sh fixtures.tar.gz test-disks
       - name: Unpack and verify the fixtures
         run: |
           tar --sparse -xzf fixtures.tar.gz -C test-disks
@@ -986,6 +1002,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
+      # A RUNNER TOO SMALL FAILS HERE, BY NAME (#946). On a volume without
+      # room the unpack does not fail: the pod is evicted and the log is lost.
+      # The sizes the archive lists are an upper bound (holes stay holes).
+      - name: The work volume holds the fixtures (disk)
+        run: bash scripts/fixtures-fit.sh fixtures.tar.gz test-disks
       - name: Unpack and verify the fixtures
         run: |
           tar --sparse -xzf fixtures.tar.gz -C test-disks
@@ -1304,6 +1325,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
+      # A RUNNER TOO SMALL FAILS HERE, BY NAME (#946). On a volume without
+      # room the unpack does not fail: the pod is evicted and the log is lost.
+      # The sizes the archive lists are an upper bound (holes stay holes).
+      - name: The work volume holds the fixtures (disk)
+        run: bash scripts/fixtures-fit.sh fixtures.tar.gz test-disks
       - name: Unpack and verify the fixtures
         run: |
           tar --sparse -xzf fixtures.tar.gz -C test-disks

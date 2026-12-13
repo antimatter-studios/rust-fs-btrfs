@@ -1045,12 +1045,17 @@ tasks:
     # bytes: the guard that keeps the fixtures cache list equal to what the
     # build names, so a list that loses artefacts fails here rather than in
     # the jobs that download them (#942).
+    # Raised for fixtures-fit.sh, which adds its cases to this tier: the tier
+    # passed with no error and printed 450 lines and 23005 bytes in CI run
+    # 49015548318 (job 150799439025), and again in its worktree. The ceiling
+    # is about 14% above that measurement.
     # And ci-outcomes-kept.sh's four lines and 226 bytes: the guard that
-    # keeps every tier's outcome lists for 90 days (#848).
+    # keeps every tier's outcome lists for 90 days (#848), so the merged
+    # measurement is 454 lines and 23231 bytes -- still under this ceiling.
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 410 21667 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 513 26226 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
