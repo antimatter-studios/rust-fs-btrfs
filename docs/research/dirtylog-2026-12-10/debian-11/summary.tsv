@@ -1,0 +1,9 @@
+kernel	shape	log_root	DIR_ITEM	DIR_INDEX	DIR_LOG_ITEM	DIR_LOG_INDEX	INODE_REF	INODE_EXTREF	INODE_ITEM
+5.10.0-44-amd64	extref-unlink-fsync-file	0	0	0	0	0	0	0	0
+5.10.0-44-amd64	extref-unlink-fsync-dir	30949376	66	14	1	2	1	0	81
+5.10.0-44-amd64	extref-unlink-fsync-other	30965760	0	0	0	0	1	0	1
+5.10.0-44-amd64	extref-rename-fsync-file	0	0	0	0	0	0	0	0
+5.10.0-44-amd64	extref-only-unlink-fsync-file	0	0	0	0	0	0	0	0
+5.10.0-44-amd64	subdir-extref-unlink-fsync-file	0	0	0	0	0	0	0	0
+5.10.0-44-amd64	plain-unlink-fsync-dir	30687232	2	2	1	1	1	0	5
+5.10.0-44-amd64	plain-unlink-fsync-file	30687232	2	2	1	1	2	0	6

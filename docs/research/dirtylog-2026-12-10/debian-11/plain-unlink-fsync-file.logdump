@@ -1,0 +1,69 @@
+# kernel 5.10.0-44-amd64, shape plain-unlink-fsync-file, log_root 30687232
+## log root tree
+btrfs-progs v7.1
+leaf 30687232 items 1 free space 15819 generation 10 owner TREE_LOG
+leaf 30687232 flags 0x1(WRITTEN) backref revision 1
+fs uuid 5e0155f1-a51b-4395-8236-4a473a3ef2a0
+chunk uuid 1437f38f-7686-4f9d-bc6d-3397e2cc64bc
+	item 0 key (TREE_LOG ROOT_ITEM 5) itemoff 15844 itemsize 439
+		generation 10 root_dirid 0 bytenr 30703616 byte_limit 0 bytes_used 0
+		last_snapshot 0 flags 0x0(none) refs 0
+		drop_progress key (0 UNKNOWN.0 0) drop_level 0
+		level 0 generation_v2 10
+		uuid 00000000-0000-0000-0000-000000000000
+		parent_uuid 00000000-0000-0000-0000-000000000000
+		received_uuid 00000000-0000-0000-0000-000000000000
+		ctransid 0 otransid 0 stransid 0 rtransid 0
+		ctime 0.0 (1970-01-01 00:00:00)
+		otime 0.0 (1970-01-01 00:00:00)
+		stime 0.0 (1970-01-01 00:00:00)
+		rtime 0.0 (1970-01-01 00:00:00)
+## log tree at 30703616
+btrfs-progs v7.1
+leaf 30703616 items 11 free space 15500 generation 10 owner TREE_LOG
+leaf 30703616 flags 0x1(WRITTEN) backref revision 1
+fs uuid 5e0155f1-a51b-4395-8236-4a473a3ef2a0
+chunk uuid 1437f38f-7686-4f9d-bc6d-3397e2cc64bc
+	item 0 key (256 INODE_ITEM 0) itemoff 16123 itemsize 160
+		generation 3 transid 10 size 4 nbytes 16384
+		block group 0 mode 40755 links 1 uid 0 gid 0 rdev 0
+		sequence 4 flags 0x0(none)
+		atime 1796916928.0 (2026-12-10 15:35:28)
+		ctime 1796916928.939649080 (2026-12-10 15:35:28)
+		mtime 1796916928.939649080 (2026-12-10 15:35:28)
+		otime 1796916928.0 (2026-12-10 15:35:28)
+	item 1 key (256 INODE_REF 256) itemoff 16111 itemsize 12
+		index 0 namelen 2 name: ..
+	item 2 key (256 DIR_LOG_ITEM 0) itemoff 16103 itemsize 8
+		dir log end 18446744073709551615
+	item 3 key (256 DIR_LOG_INDEX 0) itemoff 16095 itemsize 8
+		dir log end 18446744073709551615
+	item 4 key (256 DIR_ITEM 411982631) itemoff 16064 itemsize 31
+		location key (257 INODE_ITEM 0) type FILE
+		transid 9 data_len 0 name_len 1
+		name: f
+	item 5 key (256 DIR_ITEM 2812680180) itemoff 16033 itemsize 31
+		location key (258 INODE_ITEM 0) type FILE
+		transid 9 data_len 0 name_len 1
+		name: k
+	item 6 key (256 DIR_INDEX 2) itemoff 16002 itemsize 31
+		location key (257 INODE_ITEM 0) type FILE
+		transid 9 data_len 0 name_len 1
+		name: f
+	item 7 key (256 DIR_INDEX 4) itemoff 15971 itemsize 31
+		location key (258 INODE_ITEM 0) type FILE
+		transid 9 data_len 0 name_len 1
+		name: k
+	item 8 key (257 INODE_ITEM 0) itemoff 15811 itemsize 160
+		generation 9 transid 10 size 4 nbytes 4
+		block group 0 mode 100644 links 1 uid 0 gid 0 rdev 0
+		sequence 3 flags 0x0(none)
+		atime 1796916928.935649234 (2026-12-10 15:35:28)
+		ctime 1796916928.939649080 (2026-12-10 15:35:28)
+		mtime 1796916928.935649234 (2026-12-10 15:35:28)
+		otime 1796916928.935649234 (2026-12-10 15:35:28)
+	item 9 key (257 INODE_REF 256) itemoff 15800 itemsize 11
+		index 2 namelen 1 name: f
+	item 10 key (257 EXTENT_DATA 0) itemoff 15775 itemsize 25
+		generation 9 type 0 (inline)
+		inline extent data size 4 ram_bytes 4 compression 0 (none) encryption 0

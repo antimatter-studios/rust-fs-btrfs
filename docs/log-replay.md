@@ -46,17 +46,42 @@ kernel then reads. The fixtures are the `dirtylog` recipes in
 | A removed inode that has an orphan item | `an_inode_with_an_orphan_item_losing_its_last_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
 | A removed inode with an item replay does not delete, such as fs-verity's | `an_inode_with_verity_items_losing_its_last_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
 | A committed symbolic link or device, FIFO or socket node that the log holds | `a_committed_link_or_node_the_log_holds_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A name in an `INODE_EXTREF` item, removed from a file that keeps other names | `an_extended_reference_of_a_file_keeping_another_name_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
+| A name removed from an inode that the log creates | `a_name_of_an_inode_the_log_creates_is_refused_without_writing` (`log_replay_kept_items.rs`, constructed volume) |
 
 The constructed volumes do not show that a kernel writes these shapes. Each
 one shows that replay refuses the shape, and writes nothing, if it meets it.
 
-## Refused before any write, without a test of its own
+## What a native kernel writes for a removed extended reference
 
-These come from reading `Filesystem::replay_inode_only_log`. No fixture holds
-them, so nothing yet shows that a kernel writes them.
+The constructed logs above stand in for a shape no kernel has been seen to
+write. The `Dirty-log research` run of 2026-12-10 (below) measured this on
+kernels 5.10.0-44-amd64 and 6.12.107+deb13-amd64, with btrfs-progs 7.1. Each
+shape gives a file 64 more 255-byte names, so all but its first are in
+`INODE_EXTREF` items, commits, removes one extended-reference name, and calls
+`fsync`. On both kernels:
 
-- A name in an `INODE_EXTREF` item, removed from a file that keeps other names.
-- A name removed from an inode that the log creates.
+- An `fsync` of any remaining name of that file, in the same directory or in a
+  subdirectory, after an unlink or a rename, and on a file whose first name was
+  already gone, left no log at all (`log_root 0`). The kernel committed the
+  transaction instead of logging the inode.
+- An `fsync` of another file in the directory logged that file only, and no
+  directory range.
+- An `fsync` of the directory logged a `DIR_LOG_INDEX` range over the removed
+  name's index, but the file has no item of its own in that log, not even an
+  `INODE_ITEM` saying it exists.
+
+So neither kernel wrote an inode logged only to say it exists whose committed
+extended-reference name the log removes. That is the measured reason
+`an_exists_only_inode_losing_an_extended_reference_name_is_refused_without_writing`
+uses a constructed log. The refusal stays, because an older or newer kernel may
+still write it.
+
+`scripts/guard-mutants.sh`, run by CI's x86_64 test job after `chore test`,
+removes that refusal (the `return Err(Error::DirtyLog)` in the `INODE_EXTREF`
+loop of `replay_inode_only_log`) and fails unless this test then fails with its
+own message. Its control, `the_same_log_with_a_range_that_removes_no_name_replays`,
+keeps and counts every name of the same construction.
 
 ## Hashed directory ranges
 
@@ -69,17 +94,27 @@ So the search for a producer is bounded as follows.
 
 - A Debian 12 guest (kernel 6.1.0-17-arm64, btrfs-progs 6.2) wrote no
   `DIR_ITEM` or `DIR_LOG_ITEM` key in sixteen `fsync` shapes (#408).
-- The harness's other guest, Debian 13 (kernel 6.12), is also later than 5.17.
-  No dirty-log research has run on it.
-- A kernel older than 5.17 is the expected producer. The harness pins no such
-  guest, and none has been run here.
+- A Debian 13 guest (kernel 6.12.107+deb13-amd64, btrfs-progs 7.1) wrote none
+  in the eight shapes of `test-disks/research/dirtylog-research.sh`.
+- **A Debian 11 guest (kernel 5.10.0-44-amd64, btrfs-progs 7.1) writes them.**
+  Three of the same eight shapes left a log with a `DIR_LOG_ITEM` range over the
+  whole hash space (`dir log end 18446744073709551615`) and the directory's
+  `DIR_ITEM` keys beside its `DIR_INDEX` keys: an unlink of a plain hard link
+  followed by an `fsync` of the directory, or of the file's other name, and an
+  unlink of an extended-reference name followed by an `fsync` of the directory.
 
-`test-disks/research/dirtylog-research.sh` is the research recipe for this
-search. It runs unlink and `fsync` shapes on files with extended references and
-dumps each log tree. `.github/workflows/dirtylog-research.yml` runs it on the
-Debian 11 guest (kernel 5.10) and the Debian 13 guest, and keeps the dumps and
-a per-shape count of the keys that matter here.
+The run is `.github/workflows/dirtylog-research.yml`, which runs
+`test-disks/research/dirtylog-research.sh` in each guest. Its transcripts, one
+`dump-tree` of the log per shape and a per-shape key count, are kept in
+`docs/research/dirtylog-2026-12-10/` from
+[run 48581576274](https://github.com/antimatter-studios/rust-fs-btrfs/actions/runs/48581576274)
+(2026-12-10). The earlier
+[run 48441986946](https://github.com/antimatter-studios/rust-fs-btrfs/actions/runs/48441986946)
+counted the same keys in every shape on both guests.
 
-Replay therefore keeps refusing a hashed range. Supporting it needs a fixture
-made by such a kernel, whose recipe fails unless the native `dump-tree` shows a
-`DIR_LOG_ITEM` key, and a replay compared with the kernel's on a second copy.
+Replay still refuses a hashed range. A producer is now known, so supporting it
+needs a `dirtylog` fixture recipe on the Debian 11 guest, which fails unless the
+native `dump-tree` shows a `DIR_LOG_ITEM` key, and a replay compared with the
+kernel's on a second copy, with `btrfs check` on both. Until that exists the
+refusal and `a_log_with_a_hashed_directory_range_is_refused_without_writing`
+stay.
