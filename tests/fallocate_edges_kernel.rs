@@ -1170,6 +1170,12 @@ fn a_preallocation_over_256_mib_splits_where_the_kernel_splits_it() {
     assert!(kernel.len() >= 3, "the kernel made one extent: {kernel:#?}");
 }
 
+/// Free data space that adds up to more than a preallocation asks for, but
+/// lies in pieces no one of which holds it, is refused before anything is
+/// written, where the kernel splits the extent across the pieces (RANGE-03,
+/// #815). The kernel's own `fallocate` on the same image afterwards is the
+/// control: it must succeed with more than one extent, or the volume was not
+/// fragmented and the refusal proves nothing.
 #[test]
 fn free_space_only_in_pieces_is_refused_and_changes_nothing() {
     const M: u64 = 1 << 20;
