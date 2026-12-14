@@ -64,6 +64,24 @@ else
     fail "expected a peak of at least 3 MiB: $out"
 fi
 
+# The peak is the cgroup's own written bytes, never a `du` of the volume: a
+# write the host still holds in the page cache is one `du` never sees, and the
+# volume that goes on to be reclaimed drops back to nothing (#609).
+rm -f "$JOB_WRITES_STATE" "$JOB_WRITES_STATE.peak" "$JOB_WRITES_STATE.peak.pid"
+rm -rf "$sandbox/volume"
+mkdir "$sandbox/volume"
+io 0
+jw start >/dev/null
+io 400
+sleep 0.5
+out="$(jw report)"
+peak="$(echo "$out" | sed -n 's/.*held at most \([0-9]*\) MiB.*/\1/p')"
+if [ -n "$peak" ] && [ "$peak" -ge 380 ] && [ "$peak" -le 382 ]; then
+    ok "an empty volume still reports the 400 MB the cgroup was written"
+else
+    fail "expected the peak to be the cgroup's 400 MB, not a du of the volume: $out"
+fi
+
 # Without start, a mark is silent and the report says nothing was measured.
 rm -f "$JOB_WRITES_STATE"
 out="$(jw mark oracle)"
