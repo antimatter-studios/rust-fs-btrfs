@@ -134,3 +134,48 @@ fn a_path_ending_in_a_slash_is_refused_and_the_image_unchanged() {
     );
     assert_image_unchanged(&image, &before, "write --atomic /f/");
 }
+
+/// A volume holding `/d`, marked NODATACOW as `chattr +C /d` marks it, and
+/// in it an empty `/d/f`, which takes NODATACOW from its directory. The
+/// flag is patched in with `atomic_cuts`, built only with the tools.
+#[cfg(feature = "cli")]
+pub(crate) fn nodatacow_file(tag: &str) -> PathBuf {
+    use fs_btrfs::inode::{INODE_NODATACOW, INODE_NODATASUM};
+    let image = volume(tag);
+    ok(tool("fs.btrfs").arg(&image).args(["mkdir", "/d"]));
+    let dir: u64 = inode_of(&image, "/d").parse().unwrap();
+    crate::atomic_cuts::set_inode_flags(&image, dir, INODE_NODATACOW | INODE_NODATASUM);
+    ok(tool("fs.btrfs").arg(&image).args(["create", "/d/f"]));
+    image
+}
+
+/// #900: `--atomic` on a NODATACOW file stages a new NODATACOW file, and
+/// the library now gives such a file its data in new extents, so the
+/// write goes through where it used to exit 3.
+#[cfg(feature = "cli")]
+#[test]
+fn atomic_replaces_a_nodatacow_file_given_bytes() {
+    let image = nodatacow_file("write-atomic-nodatacow");
+    let stat = stdout(&ok(tool("fs.btrfs").arg(&image).args(["stat", "/d/f"])));
+    assert!(stat.contains("NODATACOW"), "{stat}");
+    let first = json_field(&stat, "inode");
+
+    for (round, len) in [(1u8, 9000usize), (2, 70_000), (3, 4096)] {
+        let new: Vec<u8> = (0..len)
+            .map(|i| (i as u8) ^ round.wrapping_mul(37))
+            .collect();
+        let out = fs_btrfs(&image, &["write", "--atomic", "/d/f"], &new);
+        assert!(out.status.success(), "round {round}: {}", stderr(&out));
+        assert_eq!(json_field(&stdout(&out), "bytes"), len.to_string());
+        let read = ok(tool("fs.btrfs").arg(&image).args(["read", "/d/f"]));
+        assert!(read.stdout == new, "round {round}: read back differs");
+    }
+    let stat = stdout(&ok(tool("fs.btrfs").arg(&image).args(["stat", "/d/f"])));
+    assert!(
+        stat.contains("NODATACOW"),
+        "the replacement lost NODATACOW: {stat}"
+    );
+    assert_ne!(json_field(&stat, "inode"), first, "--atomic wrote in place");
+    let ls = stdout(&ok(tool("fs.btrfs").arg(&image).args(["ls", "/d"])));
+    assert!(!ls.contains(".fs-btrfs-write-"), "staged name left: {ls}");
+}

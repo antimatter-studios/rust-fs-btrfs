@@ -596,3 +596,195 @@ pub(crate) fn window_inside_extent(
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{INODE_NODATACOW, INODE_NODATASUM};
+    use crate::fs::Filesystem;
+    use crate::inode::{offsets as io, INODE_ITEM_KEY};
+    use crate::leaf_edit::OwnedItem;
+    use crate::mkfs;
+    use crate::transaction::ItemEdit;
+    use fs_core::FileDevice;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// A fresh filesystem whose top directory is `chattr +C`, so a file
+    /// made in it is nodatacow and nodatasum, as the kernel makes one.
+    fn nodatacow_root(image: PathBuf) -> (Scratch, Filesystem, u64) {
+        let image = Scratch(image);
+        std::fs::create_dir_all(image.0.parent().unwrap()).unwrap();
+        std::fs::File::create(&image.0)
+            .and_then(|f| f.set_len(128 << 20))
+            .unwrap();
+        let dev = Arc::new(FileDevice::open_rw(&image.0).unwrap());
+        mkfs::format(dev.as_ref(), &mkfs::Options::default()).unwrap();
+        let mut fs = Filesystem::mount_rw(dev).unwrap();
+        let root = fs.lookup_path("/").unwrap().ino;
+        let generation = fs.next_generation().unwrap();
+        let now = crate::namespace::now();
+        let mut raw = fs.raw_inode(root).unwrap();
+        let flags = u64::from_le_bytes(raw[io::FLAGS..io::FLAGS + 8].try_into().unwrap());
+        raw[io::FLAGS..io::FLAGS + 8].copy_from_slice(&(flags | INODE_NODATACOW).to_le_bytes());
+        let edit = ItemEdit::Put(OwnedItem {
+            key: crate::chunk::DiskKey {
+                objectid: root,
+                key_type: INODE_ITEM_KEY,
+                offset: 0,
+            },
+            data: raw,
+        });
+        fs.commit_edits(root, vec![edit], generation, now).unwrap();
+        (image, fs, root)
+    }
+
+    fn assert_clean(fs: &Filesystem, what: &str) {
+        let report = crate::check::check(fs);
+        assert!(report.is_clean(), "{what}: {:?}", report.findings);
+    }
+
+    /// A new file in a nodatacow directory, nodatacow itself.
+    fn new_nodatacow_file(name: &str) -> (Scratch, Filesystem, u64) {
+        let (image, mut fs, root) =
+            nodatacow_root(PathBuf::from(fs_btrfs_test_support::temp_path!("{name}")));
+        let ino = fs.create(root, b"f", 0o644, 0, 0).unwrap();
+        assert_ne!(fs.read_inode(ino).unwrap().flags & INODE_NODATACOW, 0);
+        (image, fs, ino)
+    }
+
+    /// #900 (a): bytes past a new nodatacow file's size are written, not
+    /// refused with "would grow the file past its 0 bytes, which allocates".
+    #[test]
+    fn a_new_nodatacow_file_takes_bytes_past_its_size() {
+        let (_image, mut fs, ino) = new_nodatacow_file("nodatacow-past-size.img");
+        let data = vec![0x11u8; 12_288];
+        assert_eq!(fs.write(ino, 0, &data).unwrap(), data.len());
+        assert_eq!(fs.read_file(ino).unwrap(), data);
+        assert_clean(&fs, "after writing past the size");
+    }
+
+    /// #900 (b): bytes over a hole in a new nodatacow file are written, not
+    /// refused with "is a hole, and filling it would allocate". The hole is
+    /// the range below a keep-size-off fallocate, inside the file's size.
+    #[test]
+    fn a_new_nodatacow_file_takes_bytes_over_a_hole() {
+        let (_image, mut fs, ino) = new_nodatacow_file("nodatacow-hole.img");
+        fs.fallocate(ino, 65_536, 16_384, false).unwrap();
+        let data = vec![0x22u8; 8192];
+        assert_eq!(fs.write(ino, 0, &data).unwrap(), data.len());
+        let mut want = vec![0u8; 81_920];
+        want[..8192].copy_from_slice(&data);
+        assert_eq!(fs.read_file(ino).unwrap(), want);
+        assert_clean(&fs, "after filling the hole");
+    }
+
+    /// #900 (c): bytes over a preallocated extent from fallocate are
+    /// written, not refused with "is inline or preallocated".
+    #[test]
+    fn a_new_nodatacow_file_takes_bytes_over_preallocation() {
+        let (_image, mut fs, ino) = new_nodatacow_file("nodatacow-prealloc.img");
+        fs.fallocate(ino, 0, 16_384, false).unwrap();
+        let data = vec![0x33u8; 16_384];
+        assert_eq!(fs.write(ino, 0, &data).unwrap(), data.len());
+        assert_eq!(fs.read_file(ino).unwrap(), data);
+        assert_clean(&fs, "after writing over preallocation");
+    }
+
+    /// A new nodatacow file is given data (#900): growing it, and filling
+    /// a hole past its end, allocate extents the way the kernel's nocow
+    /// writeback falls back to allocation, unchecksummed and never
+    /// compressed. Once written, the extent is overwritten in place.
+    #[test]
+    fn a_new_nodatacow_file_is_given_data_and_then_written_in_place() {
+        let (_image, mut fs, root) = nodatacow_root(PathBuf::from(
+            fs_btrfs_test_support::temp_path!("nodatacow-new-file.img"),
+        ));
+        let ino = fs.create(root, b"new", 0o644, 0, 0).unwrap();
+        let flags = fs.read_inode(ino).unwrap().flags;
+        assert_eq!(
+            flags & (INODE_NODATACOW | INODE_NODATASUM),
+            INODE_NODATACOW | INODE_NODATASUM,
+            "the file takes nodatacow from its directory"
+        );
+
+        // Growing an empty file.
+        let first: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(fs.write(ino, 0, &first).unwrap(), first.len());
+        assert_eq!(fs.read_file(ino).unwrap(), first);
+        assert_clean(&fs, "after growing");
+
+        // Past the end, leaving a hole, and ending on a sector boundary so
+        // the fallocate below needs no partial sector zeroed.
+        let far = vec![0xa5u8; 10_592];
+        let at = 100_000u64;
+        fs.write(ino, at, &far).unwrap();
+        let mut want = first.clone();
+        want.resize(at as usize, 0);
+        want.extend_from_slice(&far);
+        assert_eq!(fs.read_file(ino).unwrap(), want);
+        assert_clean(&fs, "after a write past the end");
+
+        // Into the hole the last write left.
+        fs.write(ino, 40_960, &[0x3c; 8192]).unwrap();
+        want[40_960..40_960 + 8192].fill(0x3c);
+        assert_eq!(fs.read_file(ino).unwrap(), want);
+        assert_clean(&fs, "after filling the hole");
+
+        // Over a preallocated extent from fallocate, which grows the file:
+        // the write lands where the preallocation lies and the item turns
+        // regular, as the kernel's nocow write into preallocation does.
+        let pre = 126_976u64;
+        fs.fallocate(ino, pre, 16_384, false).unwrap();
+        assert!(fs
+            .file_extents(ino)
+            .unwrap()
+            .iter()
+            .any(|p| p.start == pre && p.logical.is_none() && !p.inline));
+        fs.write(ino, pre, &[0x5e; 16_384]).unwrap();
+        want.resize(pre as usize, 0);
+        want.extend_from_slice(&[0x5e; 16_384]);
+        assert_eq!(fs.read_file(ino).unwrap(), want);
+        assert_clean(&fs, "after writing over preallocation");
+        assert_ne!(
+            fs.read_inode(ino).unwrap().flags & INODE_NODATACOW,
+            0,
+            "the file stays nodatacow"
+        );
+
+        // Nothing it allocated is compressed, and a write inside what it
+        // allocated now goes where the bytes already are.
+        let before = fs.file_extents(ino).unwrap();
+        assert!(before.iter().all(|p| !p.compressed && p.logical.is_some()));
+        for p in &before {
+            let digests = fs.data_digests(p.logical.unwrap(), p.len).unwrap();
+            assert!(
+                digests.is_empty(),
+                "nodatasum data at {} has checksums",
+                p.start
+            );
+        }
+        fs.write(ino, 4096, &[0x77; 4096]).unwrap();
+        want[4096..8192].fill(0x77);
+        assert_eq!(fs.read_file(ino).unwrap(), want);
+        let after = fs.file_extents(ino).unwrap();
+        assert_eq!(
+            before
+                .iter()
+                .map(|p| (p.start, p.logical))
+                .collect::<Vec<_>>(),
+            after
+                .iter()
+                .map(|p| (p.start, p.logical))
+                .collect::<Vec<_>>(),
+            "an overwrite of allocated nodatacow data is in place"
+        );
+        assert_clean(&fs, "after the overwrite");
+    }
+}

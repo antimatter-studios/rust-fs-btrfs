@@ -181,3 +181,49 @@ fn an_ordinary_copy_on_write_file_overwritten_by_the_cli_is_clean_and_read_back(
         "summed.bin changed under fs.btrfs write"
     );
 }
+
+/// #900: `write --atomic` replaces an empty NODATACOW file in a NODATACOW
+/// directory with bytes in new extents; `btrfs check` is clean and the
+/// kernel reads exactly those bytes, from a file it sees as `chattr +C`.
+#[cfg(feature = "cli")]
+#[test]
+fn an_atomic_write_of_a_nodatacow_file_is_read_back_by_the_kernel() {
+    let image = crate::suite::cli_write_atomic::nodatacow_file("write-kernel-atomic-nodatacow");
+    let bytes = pattern(70_000, 900);
+    let mut child = tool("fs.btrfs")
+        .arg(&image)
+        .args(["write", "--atomic", "/d/f"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn fs.btrfs write --atomic");
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "fs.btrfs write --atomic: {}",
+        stderr(&out)
+    );
+
+    assert_btrfs_check_clean(&image, "after write --atomic of a nodatacow file");
+    let image = image.to_str().expect("a UTF-8 scratch path").to_string();
+    let got = guest_kernel_read_ok(
+        &image,
+        "after write --atomic of a nodatacow file",
+        "sha256sum \"$MNT/d/f\" | cut -d' ' -f1\n\
+         lsattr -d \"$MNT/d/f\" | cut -d' ' -f1",
+    );
+    let got: Vec<&str> = got.lines().collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(
+        got[0],
+        sha256_hex(&bytes),
+        "the kernel reads back different bytes than fs.btrfs wrote"
+    );
+    assert!(
+        got[1].contains('C'),
+        "the kernel does not see NODATACOW: {}",
+        got[1]
+    );
+}

@@ -1101,10 +1101,10 @@ fn a_write_round_trips_through_the_abi() {
     unsafe { fs_btrfs_umount(fs) };
 }
 
-/// Writing past the end needs an allocation, and must say so as
-/// unsupported rather than as a bad argument.
+/// A write past the largest size a file can have is refused as
+/// unsupported rather than as a bad argument, and writes nothing.
 #[test]
-fn writing_past_the_end_is_enotsup() {
+fn writing_past_the_largest_file_is_enotsup() {
     let copy = WritableCopy::new("btrfscapi-pastend.img");
     let fs = copy.open_rw();
     let data = b"beyond";
@@ -1113,12 +1113,50 @@ fn writing_past_the_end_is_enotsup() {
             fs,
             cstr(INPLACE_PATH).as_ptr(),
             data.as_ptr().cast::<c_void>(),
-            1 << 30,
+            i64::MAX as u64 - 2,
             data.len() as u64,
         )
     };
     assert_eq!(n, -1);
     assert_eq!(fs_btrfs_last_errno(), ENOTSUP_ERRNO, "{}", last_error());
+    unsafe { fs_btrfs_umount(fs) };
+}
+
+/// A write far past the end of a file, and past the volume's size, grows
+/// the file sparsely, as the kernel's does: only the sectors written are
+/// allocated, and the gap reads as zeros (#900).
+#[test]
+fn writing_far_past_the_end_grows_the_file_sparsely() {
+    let copy = WritableCopy::new("btrfscapi-sparse.img");
+    let fs = copy.open_rw();
+    for path in [INPLACE_PATH, COW_PATH] {
+        let path = cstr(path);
+        let data = b"beyond";
+        let at = 1u64 << 40;
+        let n = unsafe {
+            fs_btrfs_write_file(
+                fs,
+                path.as_ptr(),
+                data.as_ptr().cast::<c_void>(),
+                at,
+                data.len() as u64,
+            )
+        };
+        assert_eq!(n, data.len() as i64, "{}", last_error());
+        let mut back = [0xffu8; 4096 + 6];
+        let r = unsafe {
+            fs_btrfs_read_file(
+                fs,
+                path.as_ptr(),
+                back.as_mut_ptr().cast::<c_void>(),
+                at - 4096,
+                back.len() as u64,
+            )
+        };
+        assert_eq!(r, back.len() as i64, "{}", last_error());
+        assert!(back[..4096].iter().all(|&b| b == 0), "the gap is not zeros");
+        assert_eq!(&back[4096..], data);
+    }
     unsafe { fs_btrfs_umount(fs) };
 }
 

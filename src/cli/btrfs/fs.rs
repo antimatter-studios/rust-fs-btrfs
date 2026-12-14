@@ -12,7 +12,7 @@
 //! instead of meaning something else.
 //!
 //! `write` changes the bytes of a file that exists, and never shortens it:
-//! a NODATACOW file in place at the same length, any other one
+//! a NODATACOW file in place where it has data, any other one
 //! copy-on-write. A new file or a shorter one is refused naming the verb
 //! that makes that change, `create` or `truncate`, and every other refusal
 //! gives the library's own reason.
@@ -72,8 +72,9 @@ fn command() -> Cmd {
              part of the path that is not a directory or, for defragment, a path that is not a \
              regular file).\n\n\
              Writing is limited to what this library can do safely: `write` overwrites \
-             an existing file at the same length, a NODATACOW file in place and any other \
-             copy-on-write, committed as one transaction. What that cannot do yet answers \
+             an existing file given at least as many bytes as it holds, a NODATACOW \
+             file in place and any other copy-on-write, committed as one transaction. \
+             What that cannot do yet answers \
              with exit status 3.",
         )
         .arg(
@@ -293,9 +294,10 @@ fn command() -> Cmd {
                      implemented and exit 3 before reading stdin or opening TARGET, even \
                      at zero. --offset remains the filesystem's position inside TARGET.\n\n\
                      The file must exist and get at least as many bytes as it already holds. \
-                     A NODATACOW file (chattr +C) is overwritten in place, at the same length, \
-                     so a crash or power loss part-way through can leave it half written: \
-                     part old bytes, part new. Any other is written copy-on-write into new \
+                     A NODATACOW file (chattr +C) is overwritten in place where it already \
+                     has data, so a crash or power loss part-way through can leave it half \
+                     written: part old bytes, part new; bytes past its end get new extents. \
+                     Any other is written copy-on-write into new \
                      extents, growing it where the library can, and committed as one \
                      transaction. A new file is `create`'s to make and a shorter one \
                      `truncate`'s to cut, so both are refused with exit status 3, as is \
@@ -314,9 +316,9 @@ fn command() -> Cmd {
                      refuses with exit 3, before opening TARGET for writing, a file with \
                      several names (renaming over one would leave the others on the old \
                      contents), a file whose inode flags a new file in its directory would \
-                     not take, a NODATACOW file given any bytes, which this library cannot \
-                     write into a new file yet (rust-fs-btrfs#900), and --at, which writes in \
-                     place; a path ending in / exits 2.",
+                     not take, and --at, which writes in place; a path ending in / exits 2. \
+                     A NODATACOW file is replaced by a new NODATACOW file, its data in new \
+                     extents.",
                 ),
         )
         .subcommand(
@@ -2712,6 +2714,10 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
         )));
     }
     if (data.len() as u64) < inode.size {
+        // A LONGER PAYLOAD GROWS THE FILE, which this command documents and
+        // the test that landed with `write --atomic` exercises (#899): a
+        // 9000-byte payload for a 0-byte file is written and the inode
+        // stays. Only the shorter case is refused: `truncate` cuts.
         return Err(CliError::refused(format!(
             "{}: {} bytes on stdin for a {}-byte file; write keeps a file's length, \
              and truncate makes it shorter",
