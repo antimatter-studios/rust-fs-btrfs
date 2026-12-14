@@ -1,0 +1,3 @@
+### Added
+
+- `Filesystem::rebuild_missing_device` rebuilds a missing member of a pool onto a blank device from the members that are left, the way `btrfs replace` does on a degraded mount. The new device takes the missing one's devid, device UUID and size. A RAID1, RAID1C3, RAID1C4 or RAID10 stripe is copied from another copy, and a RAID5 stripe is computed again from the rest of its full stripe, parity included. Nothing is written to the remaining members. The rebuilt pool is scrubbed before it is returned, and if the scrub finds any error the rebuild is undone. If a SINGLE, DUP or RAID0 chunk on the missing device has no other copy, the rebuild is refused before anything is written. RAID6 is refused too.
