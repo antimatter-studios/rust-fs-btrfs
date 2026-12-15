@@ -123,6 +123,8 @@ permissions:
   contents: read
 
 env:
+  # Harness setup no longer installs Vagrant. Select QEMU for setup and the guest commands.
+  FLTH_ENGINE: qemu
   CARGO_TERM_COLOR: always
   # Every apt call goes through one script, with the escalation this
   # runner needs; the step-level guard decides where to run it.
@@ -487,6 +489,7 @@ jobs:
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
       - name: Restore the Vagrant box
+        if: steps.vm-host.outputs.box-cache-key != ''
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
@@ -646,7 +649,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
       - name: Restore the Vagrant box
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' && steps.vm-host.outputs.box-cache-key != ''
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
@@ -802,6 +805,7 @@ jobs:
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
       - name: Restore the Vagrant box
+        if: steps.vm-host.outputs.box-cache-key != ''
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
@@ -1150,6 +1154,7 @@ jobs:
           FLTH_CONFIG: ${{ github.workspace }}/fs-linux-test-harness.debian-13.toml
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
       - name: Restore the Vagrant box
+        if: steps.vm-host.outputs.box-cache-key != ''
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
@@ -1261,6 +1266,7 @@ jobs:
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
       - name: Restore the Vagrant box
+        if: steps.vm-host.outputs.box-cache-key != ''
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
