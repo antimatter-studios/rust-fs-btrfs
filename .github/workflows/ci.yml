@@ -123,7 +123,6 @@ permissions:
   contents: read
 
 env:
-  # Harness setup no longer installs Vagrant. Select QEMU for setup and the guest commands.
   FLTH_ENGINE: qemu
   CARGO_TERM_COLOR: always
   # Every apt call goes through one script, with the escalation this
@@ -484,16 +483,9 @@ jobs:
       - name: Upstream virtiofsd 1.14.0
         # As in the `test` job (#794). The tag must match LINUX_HARNESS_REF in
         # chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        if: steps.vm-host.outputs.box-cache-key != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore tools
         run: chore tools
       - name: Both hole representations match the kernel, shared items too
@@ -643,17 +635,10 @@ jobs:
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
         # The tag must match LINUX_HARNESS_REF in chores.yml.
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
         if: steps.cache.outputs.cache-hit != 'true'
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        if: steps.cache.outputs.cache-hit != 'true' && steps.vm-host.outputs.box-cache-key != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore fixtures
         if: steps.cache.outputs.cache-hit != 'true'
         run: chore fixtures
@@ -800,16 +785,9 @@ jobs:
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
         # The tag must match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        if: steps.vm-host.outputs.box-cache-key != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: Written by the setup
         run: scripts/job-writes.sh mark setup
       - name: chore tools
@@ -1147,18 +1125,11 @@ jobs:
         with:
           toolchain: 1.95.0
       - name: Upstream virtiofsd 1.14.0
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
         env:
           FLTH_CONFIG: ${{ github.workspace }}/fs-linux-test-harness.debian-13.toml
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        if: steps.vm-host.outputs.box-cache-key != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       # The tier starts with `scripts/tools.sh --check`, and a self-hosted
       # runner has no ripgrep until this installs it.
       - name: chore tools
@@ -1261,16 +1232,9 @@ jobs:
       - name: Upstream virtiofsd 1.14.0
         # As in the `test` job (#794). The tag must match
         # LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        if: steps.vm-host.outputs.box-cache-key != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: The guest boots, and its tooling answers
         id: smoke
         run: chore guest-smoke

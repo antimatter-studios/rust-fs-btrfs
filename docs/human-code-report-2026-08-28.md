@@ -714,8 +714,8 @@ tag the first four suites do run for real. That is the right gate at the wrong e
 pipeline — it catches a regression when you tag, not when you merge.
 
 The last two are not covered even there. `btrfs-comp-*` and `btrfs-nodatacow`/`btrfs-write`
-are built only by `scripts/vm-build-fixtures.sh`, the Vagrant path, which no workflow
-runs. **`tests/compression_oracle.rs` and `tests/write_oracle.rs` have never executed an
+are built only by the then-current VM builder, `scripts/vm-build-fixtures.sh`, which
+no workflow runs. **`tests/compression_oracle.rs` and `tests/write_oracle.rs` have never executed an
 assertion in CI.** That is three compression algorithms and the entire `nodatacow`
 in-place write path.
 
@@ -964,7 +964,7 @@ No changes were made, so there is no before/after. This is the baseline as obser
 |---|---|
 | `cargo test --lib` | **171 passed, 0 failed, 0 ignored** (0.01s) |
 | `#[test]` functions, total | 283 — 171 in `src/`, 112 across 21 integration binaries |
-| Integration suites | 21, most gated on `.vm-share/` fixtures built by the Vagrant/oracle scripts |
+| Integration suites | 21, most gated on `.vm-share/` fixtures built by the VM/oracle scripts |
 | Of those, run with fixtures on push/PR | 14, named individually in `ci.yml`'s `kernel-gate` |
 | Of those, never run with fixtures anywhere in CI | 2 — `compression_oracle` (3), `write_oracle` (3). See T2. |
 | Tests that pass without executing an assertion in CI | ~50 across six suites (T2), plus 1 that cannot fail anywhere (T1) |

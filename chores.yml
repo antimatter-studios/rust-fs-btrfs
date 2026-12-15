@@ -33,7 +33,7 @@ chore_min_version: 0.10.0
 #   chore siblings     check out ../rust-fs-core and ../fs-linux-test-harness
 #                      at their configured refs
 #   chore tools        install and verify what the HOST needs: ripgrep, and
-#                      the VM (Vagrant, QEMU, KVM/HVF). NOT btrfs-progs
+#                      the harness VM (QEMU and KVM/HVF). NOT btrfs-progs
 #   chore fixtures     build test-disks/ — kernel-made, so in the harness VM
 #   chore test:unit    tests that need no tool, no fixture and no VM
 #   chore test:images  tests that read a fixture but need no VM
@@ -344,8 +344,7 @@ vars:
   # v0.6.1: the VM-free suite runs no real `sync` on the host (harness #191), so
   # this repository's script guards over the stub engine stop flushing the
   # machine's disks, and suites can share one guest
-  # (harness #153). A macOS host now needs vagrant-notify-forwarder-christhomas
-  # 0.7.7 or newer, which `chore vm:host:check` says (harness #164).
+  # (harness #153).
   # v0.6.2: the stub engine runs no real `sync` whatever PATH a guard sets
   # (harness #202), and CI setup moves off a stalled Ubuntu mirror (harness #200).
   # v0.7.0: one shared guest per host (harness #220,
@@ -366,13 +365,9 @@ vars:
   # guest run gets a private disk-backed temporary directory.
   # v0.11.1: ci-setup-linux.sh leaves an already read-write /dev/kvm alone,
   # so a runner with no udev daemon passes setup.
-  # latest: follow the harness's moving tag (owner policy, 2026-12-04), so no
-  # pull request pins a release; the install-virtiofsd refs in
-  # .github/workflows say @latest too. `chore siblings` fetches the tag and
-  # checks out the commit in LINUX_HARNESS_SHA when it is set (failing if the
-  # tag does not carry it), else the tag's commit now. No cache key
-  # here holds this ref; one that did would have to key on that commit.
-  LINUX_HARNESS_REF: latest
+  # v0.16.0 uses verified published guest disks with QEMU. The Linux CI
+  # workflows install virtiofsd from the same release.
+  LINUX_HARNESS_REF: v0.16.0
 
 # The harness's consumer tasks, as `chore vm:<task>`. OPTIONAL because the
 # harness is a sibling that `chore siblings` itself checks out: without
