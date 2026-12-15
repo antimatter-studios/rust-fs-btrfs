@@ -212,9 +212,9 @@ dependencies = [
 
 [[package]]
 name = "rust-fs-core"
-version = "0.5.2"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8d5109c3aff2e9fbeedd31aee4a10c618f38b9fc09a000b35c707a92b8c2aaf"
+checksum = "fa1662537d71c7b69e93c7080899d691a183852d974bd8bdd4a10c75513ddb83"
 dependencies = [
  "serde",
  "sha2",
