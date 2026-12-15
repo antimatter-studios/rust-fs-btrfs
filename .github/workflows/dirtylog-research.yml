@@ -1,6 +1,6 @@
 name: Dirty-log research
 
-# RESEARCH, NOT A GATE (#817). Boots a pinned harness guest, runs
+# RESEARCH, NOT A GATE (#817). Boots a harness guest, runs
 # test-disks/research/dirtylog-research.sh there, and keeps each shape's log
 # tree dump and a summary of the keys it holds. It asserts nothing about the
 # log; it fails only when the run itself does.
@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       harness_ref:
-        description: fs-linux-test-harness ref with the guest (empty = the research pin below)
+        description: fs-linux-test-harness ref for the guest (empty uses the research pin)
         required: false
         default: ""
 
@@ -31,6 +31,10 @@ permissions:
   contents: read
 
 env:
+  FLTH_ENGINE: qemu
+  # The stable release has no Debian 11 amd64 QEMU disk. This harness commit
+  # booted the verified published disk and passed both research legs (#972).
+  RESEARCH_HARNESS_REF: 1172a5770efcd49ac1eccc8a6a73e1efe7ffcc8d
   # Every apt call goes through one script, with the escalation this
   # runner needs; the step-level guard decides where to run it.
   CI_APT_WRAPPER: sudo
@@ -48,9 +52,6 @@ env:
   # runner and the job's tools held 1063 MiB at peak in that run.
   FLTH_HOST_MEMORY_RESERVE_MIB: "1792"
   CHORE_VERSION: "0.11.0"
-  # The Debian 11 guest is fs-linux-test-harness#361 (head 286cf53), not yet
-  # in a release. Replace this with LINUX_HARNESS_REF once a release has it.
-  RESEARCH_HARNESS_REF: 286cf5347f52ac9d4075d58abb750a561c2a145e
 
 jobs:
   research-gate:
@@ -99,18 +100,17 @@ jobs:
       - name: Ensure build packages
         if: runner.environment == 'self-hosted'
         run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
-      - name: The harness with the research guest
+      - name: Upstream virtiofsd 1.14.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Check out the research harness
         env:
           REF: ${{ inputs.harness_ref || env.RESEARCH_HARNESS_REF }}
         run: |
           git -C ../fs-linux-test-harness fetch --quiet origin "$REF"
           git -C ../fs-linux-test-harness checkout --quiet --detach FETCH_HEAD
           git -C ../fs-linux-test-harness log --oneline -1
-      - name: Upstream virtiofsd 1.14.0
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
-        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
       - name: Run the research in the guest
         run: |
           . ../fs-linux-test-harness/scripts/vm-session.sh

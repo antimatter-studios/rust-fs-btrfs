@@ -17,6 +17,7 @@ permissions:
   contents: read
 
 env:
+  FLTH_ENGINE: qemu
   # Every apt call goes through one script, with the escalation this
   # runner needs; the step-level guard decides where to run it.
   CI_APT_WRAPPER: sudo
@@ -67,15 +68,9 @@ jobs:
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (tests/getxattr_byte_names.rs hung, #794).
         # The tag must match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: Build the dirtylog target only
         run: test-disks/build-fixtures.sh dirtylog
       - name: Keep the native transcripts

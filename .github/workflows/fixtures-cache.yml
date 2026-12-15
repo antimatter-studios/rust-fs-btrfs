@@ -10,10 +10,10 @@ name: Fixtures cache
 # and the key have parted, and the build it saves is the one the next
 # week's runs take.
 #
-# Main only: the default branch's cache is what pull requests and merge
-# groups can see (the same rule as box-cache.yml, and for the same reason:
-# a merge group's cache is scoped to its temporary ref). A push that
-# changes an input seeds a new key; the weekly run proves a cold build.
+# The default branch publishes the cache that pull requests and merge groups
+# can see. A push that changes an input seeds a new key, and the weekly run
+# proves a cold build. A manual dispatch on another branch runs the same cold
+# build so it can be verified before merge.
 on:
   push:
     branches: [main]
@@ -31,6 +31,7 @@ permissions:
   contents: read
 
 env:
+  FLTH_ENGINE: qemu
   CI_APT_WRAPPER: sudo
   # The tier, not a size: the profile supplies the guest's memory and CPUs, and a
   # workflow states a size only when a suite has outgrown its tier. This job has
@@ -42,7 +43,7 @@ concurrency:
 
 jobs:
   save-gate:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: antimatter-vps-gate
     timeout-minutes: 5
     outputs:
@@ -53,7 +54,7 @@ jobs:
 
   save:
     needs: save-gate
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ needs.save-gate.outputs.runner }}
     timeout-minutes: 60
     steps:
@@ -73,15 +74,9 @@ jobs:
         run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential curl jq
       - name: Upstream virtiofsd 1.14.0
         # The tag must match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.16.0
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore fixtures
         # NO RESTORE OF THE FIXTURES ABOVE, and that is the whole job: this
         # is the cold build that the weekly schedule exists to make.
@@ -93,6 +88,7 @@ jobs:
           mkdir -p tmp/logs
           scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Save the fixtures
+        if: github.ref == 'refs/heads/main'
         # THE LIST ci.yml's fixtures job restores by, and the same one: every
         # artefact the build makes, at any depth and in any sidecar extension,
         # and not the two scripts checked in under test-disks/. A flat list

@@ -261,12 +261,12 @@ file a full build produces.
 
 ## Running the gate
 
-The same three commands on Linux and on macOS, because the Linux part happens in
-the guest either way:
+Use the QEMU engine on Linux and macOS. The Linux tests run in the guest on either host.
 
 ```sh
+export FLTH_ENGINE=qemu
 chore siblings   # ../rust-fs-core and ../fs-linux-test-harness, at their pinned refs
-chore tools      # what the HOST needs: ripgrep, and the VM (Vagrant, QEMU, KVM/HVF)
+chore tools      # what the HOST needs: ripgrep, and the harness VM (QEMU and KVM/HVF)
 chore fixtures   # every fixture, built by the real kernel inside the guest
 chore test       # the whole gate, exactly as CI runs it
 ```

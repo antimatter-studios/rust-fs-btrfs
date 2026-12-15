@@ -94,6 +94,15 @@ steps = []
 for name in ("ci.yml", "fixtures-cache.yml"):
     with open(f"{repo}/.github/workflows/{name}") as handle:
         doc = yaml.safe_load(handle) or {}
+    if name == "fixtures-cache.yml":
+        main = "github.ref == 'refs/heads/main'"
+        cold_build = f"{main} || github.event_name == 'workflow_dispatch'"
+        if "workflow_dispatch" not in doc[True]:  # PyYAML reads the key "on" as true.
+            fail(f"{name}: the cold build must be dispatchable")
+        jobs = doc["jobs"]
+        for job in ("save-gate", "save"):
+            if jobs[job].get("if") != cold_build:
+                fail(f"{name}: {job} must allow a manual cold build on any branch")
     for job, body in (doc.get("jobs") or {}).items():
         for step in (body or {}).get("steps") or []:
             if not str(step.get("uses", "")).startswith("actions/cache"):
@@ -101,6 +110,8 @@ for name in ("ci.yml", "fixtures-cache.yml"):
             path = str((step.get("with") or {}).get("path", ""))
             if "test-disks" not in path:
                 continue
+            if name == "fixtures-cache.yml" and step.get("if") != main:
+                fail(f"{name}: only main may publish the cold fixtures cache")
             patterns = [line.strip() for line in path.splitlines() if line.strip()]
             steps.append((f"{name}: {job} / {step.get('name')}", patterns))
 
