@@ -41,7 +41,18 @@ const fn case(what: &'static str, recipe: &'static str, mode: u32, offset: u64, 
     }
 }
 
-const CASES: [Case; 14] = [
+const CASES: [Case; 16] = [
+    // A range entirely past the end of a file: the gap between the old end
+    // and the range stays a hole, and the range's own extent is placed where
+    // the kernel places it, with the size grown to the range's end or kept.
+    case("past the end of a short file", "short", 0, 8 * K, 8 * K),
+    case(
+        "past the end of a short file, size kept",
+        "short",
+        KEEP,
+        4 * K,
+        4 * K,
+    ),
     // A preallocation past a file ending partway through a sector rewrites
     // that sector, whatever holds it.
     case(
@@ -140,6 +151,7 @@ fn make_script() -> String {
          put() { dd if=source of=\"$1\" bs=4096 skip=\"$2\" seek=\"$3\" count=\"$4\" conv=notrunc status=none; sync; }\n\
          sparse() { put \"$1\" 0 0 2; put \"$1\" 8 8 2; }\n\
          kept() { put \"$1\" 0 0 2; fallocate -n -o 8192 -l 57344 \"$1\"; sync; }\n\
+         short() { put \"$1\" 0 0 1; }\n\
          partial_prealloc() { fallocate -l 6144 \"$1\"; sync; }\n\
          partial_hole() { truncate -s 5000 \"$1\"; sync; }\n\
          prealloc4() { fallocate -l 4096 \"$1\"; sync; }\n\
