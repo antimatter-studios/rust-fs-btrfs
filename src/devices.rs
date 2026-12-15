@@ -71,14 +71,15 @@
 //! 3. the old device's superblocks wiped, and a flush, so the old device is
 //!    no longer found as one.
 //!
-//! Cut between 2 and 3, both devices claim the same devid and hold the same
-//! bytes in every device extent; either one completes the pool, and the old
-//! device should be wiped before both are attached together.
+//! Cut between 2 and 3, both devices claim the same devid. The new device
+//! completes the pool, and the old device should be wiped before both are
+//! attached together.
 //!
 //! A replace refuses a device smaller than the one it replaces, a device
 //! already carrying a superblock of this filesystem, a devid that is not a
-//! member, and a mount or a device that cannot write. The old device must
-//! be readable here; a missing one is rebuilt from the other members by
+//! member, and a mount or a device that cannot write. If a device extent
+//! cannot be read from the old member, replacement tries rebuilding it from
+//! the other members before retiring it. A missing member is rebuilt by
 //! [`Filesystem::rebuild_missing_device`]: a mirrored chunk's stripe from
 //! another copy, a RAID5 stripe from the rest of each full stripe, and the
 //! rebuilt pool scrubbed before it is handed back. A SINGLE, DUP or RAID0
@@ -284,6 +285,8 @@ impl Filesystem {
     /// until every device extent is copied; the [module
     /// documentation](crate::devices) gives the order and what a cut
     /// leaves.
+    /// If an extent read fails in an ordinary pool, use the same verified
+    /// reconstruction as [Self::rebuild_missing_device] on the survivors.
     ///
     /// # Errors
     ///
@@ -343,7 +346,21 @@ impl Filesystem {
             let mut done = 0u64;
             while done < len {
                 let n = usize::try_from(len - done).map_or(COPY_BYTES, |n| n.min(COPY_BYTES));
-                source.read_at(start + done, &mut buf[..n])?;
+                if let Err(error) = source.read_at(start + done, &mut buf[..n]) {
+                    if self.writable_pool.len() < 2 || !self.seed_pool.is_empty() {
+                        return Err(error.into());
+                    }
+                    let survivors = self
+                        .writable_pool
+                        .iter()
+                        .filter(|(id, _)| **id != devid)
+                        .map(|(_, device)| Arc::clone(device))
+                        .collect();
+                    let rebuilt = Self::rebuild_missing_device(survivors, devid, target)?;
+                    wipe_superblocks(&source)?;
+                    *self = rebuilt;
+                    return Ok(());
+                }
                 target.write_at(start + done, &buf[..n])?;
                 done += n as u64;
             }
