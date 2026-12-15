@@ -39,6 +39,7 @@ use fs_btrfs_test_support::{
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const MIB: u64 = 1 << 20;
@@ -104,6 +105,41 @@ impl Drop for Scratch {
 
 fn open_rw(path: &Path) -> Arc<dyn BlockDevice> {
     Arc::new(FileDevice::open_rw(path).expect("opening an image read-write"))
+}
+
+/// Fail reads that overlap one data sector while allowing reads and writes
+/// to the member's superblocks. Arm the fault after the pool mounts.
+struct UnreadableSector {
+    inner: FileDevice,
+    sector: AtomicU64,
+}
+
+impl BlockRead for UnreadableSector {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+        let sector = self.sector.load(Ordering::Relaxed);
+        if (offset..offset + buf.len() as u64).contains(&sector) {
+            return Err(std::io::Error::other("injected replacement-source read failure").into());
+        }
+        self.inner.read_at(offset, buf)
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.inner.size_bytes()
+    }
+}
+
+impl BlockDevice for UnreadableSector {
+    fn is_writable(&self) -> bool {
+        self.inner.is_writable()
+    }
+
+    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
+        self.inner.write_at(offset, buf)
+    }
+
+    fn flush(&self) -> fs_core::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// `path -> (size, sha256)` from lines of `path\tsize\tsha256`, each line
@@ -447,27 +483,26 @@ fn a_replace_that_cannot_be_made_is_refused_and_writes_nothing() {
 }
 
 /// Rebuild the member at `members[index]`, device `devid`, onto a blank
-/// image while it is MISSING, from the other members alone (#816,
+/// image while it is missing or unreadable, from the other members (#816,
 /// POOL-05), and hold the result to the guest's oracles with the new image
 /// attached in its place and the old one gone: `btrfs check --readonly`,
 /// `btrfs scrub start -B -r` and the kernel reading every file of the
 /// manifest the kernel wrote before. This crate's own reader grades
 /// nothing here.
-fn a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
+fn a_rebuilt_member_leaves_a_pool_the_kernel_scrubs_clean(
     scratch: &Scratch,
     mut members: Vec<PathBuf>,
     index: usize,
     want: BTreeMap<String, (String, String)>,
+    unreadable: bool,
 ) {
     let before: Vec<_> = members.iter().map(|m| member(m)).collect();
     let (devid, uuid, recorded, used) = before[index];
     let old = members[index].clone();
     let old_len = std::fs::metadata(&old).unwrap().len();
-    // The member is gone: its image is deleted, not just left out.
-    std::fs::remove_file(&old).unwrap();
     let new = scratch.blank("rebuilt.img", old_len + GROWTH);
 
-    let survivors: Vec<Arc<dyn BlockDevice>> = members
+    let mut survivors: Vec<Arc<dyn BlockDevice>> = members
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != index)
@@ -479,9 +514,38 @@ fn a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
         .filter(|(i, _)| *i != index)
         .map(|(_, m)| (m.clone(), sha256_file(m).unwrap()))
         .collect();
-    let fs = Filesystem::rebuild_missing_device(survivors, devid, open_rw(&new))
-        .unwrap_or_else(|e| panic!("rebuilding missing device {devid}: {e}"));
-    drop(fs);
+    if unreadable {
+        let source = Arc::new(UnreadableSector {
+            inner: FileDevice::open_rw(&old).unwrap(),
+            sector: AtomicU64::new(u64::MAX),
+        });
+        survivors.push(Arc::clone(&source) as Arc<dyn BlockDevice>);
+        let mut fs = Filesystem::mount_pool_rw(survivors).expect("the full pool mounts");
+        let sector = fs
+            .chunk_map()
+            .chunks()
+            .iter()
+            .filter(|chunk| chunk.is_data())
+            .flat_map(|chunk| &chunk.stripes)
+            .find(|stripe| stripe.devid == devid)
+            .expect("the source holds a data stripe")
+            .offset;
+        source.sector.store(sector, Ordering::Relaxed);
+        assert!(source.read_at(sector, &mut [0; 4096]).is_err());
+        fs.replace_device(devid, open_rw(&new))
+            .unwrap_or_else(|e| panic!("rebuilding unreadable device {devid}: {e}"));
+        drop(fs);
+        assert!(
+            fs_btrfs::superblock::read_superblock(&FileDevice::open(&old).unwrap()).is_err(),
+            "the replaced source still carries a superblock"
+        );
+    } else {
+        // The member's image is deleted to model a lost device.
+        std::fs::remove_file(&old).unwrap();
+        let fs = Filesystem::rebuild_missing_device(survivors, devid, open_rw(&new))
+            .unwrap_or_else(|e| panic!("rebuilding missing device {devid}: {e}"));
+        drop(fs);
+    }
     for (path, digest) in &survivor_bytes {
         assert_eq!(
             &sha256_file(path).unwrap(),
@@ -556,17 +620,27 @@ fn a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
 /// other copy.
 #[test]
 fn a_missing_raid1_member_is_rebuilt_from_the_other_copy() {
+    rebuild_raid1_member(false);
+}
+
+#[test]
+fn an_unreadable_raid1_member_is_rebuilt_from_the_other_copy() {
+    rebuild_raid1_member(true);
+}
+
+fn rebuild_raid1_member(unreadable: bool) {
     let scratch = Scratch::new("rebuild-raid1");
     let members = vec![
         scratch.copy("btrfs-pool-a.img"),
         scratch.copy("btrfs-pool-b.img"),
     ];
     let text = std::fs::read_to_string(fixture("btrfs-pool.manifest")).expect("pool manifest");
-    a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
+    a_rebuilt_member_leaves_a_pool_the_kernel_scrubs_clean(
         &scratch,
         members,
         1,
         manifest(&text, None),
+        unreadable,
     );
 }
 
@@ -574,17 +648,27 @@ fn a_missing_raid1_member_is_rebuilt_from_the_other_copy() {
 /// on it, each computed again from the rest of its full stripe.
 #[test]
 fn a_missing_raid5_member_is_rebuilt_from_parity() {
+    rebuild_raid5_member(false);
+}
+
+#[test]
+fn an_unreadable_raid5_member_is_rebuilt_from_parity() {
+    rebuild_raid5_member(true);
+}
+
+fn rebuild_raid5_member(unreadable: bool) {
     let scratch = Scratch::new("rebuild-raid5");
     let members = (1..=3)
         .map(|i| scratch.copy(&format!("btrfs-raid5-nosum-{i}.img")))
         .collect();
     let text = std::fs::read_to_string(fixture("btrfs-raid5-nosum.manifest"))
         .expect("parity pool manifest");
-    a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
+    a_rebuilt_member_leaves_a_pool_the_kernel_scrubs_clean(
         &scratch,
         members,
         0,
         manifest(&text, None),
+        unreadable,
     );
 }
 
