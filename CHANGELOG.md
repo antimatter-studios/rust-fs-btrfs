@@ -9,6 +9,43 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-16
+
+### Added
+
+- **A linux-arm64 tarball ships with every release.** Beside darwin-arm64 and
+  linux-x86_64, each release attaches `rust-fs-btrfs-<version>-linux-arm64.tar.gz`
+  with the same checksum and attestation. Its packaged tools answer `--version`
+  on an aarch64 host before the tarball is attached.
+
+- **A nodatacow file can be given new data (#900).** `Filesystem::write` on a
+  `chattr +C` file used to refuse any write that grew it, or landed in a hole
+  or a preallocated range, so a new file in a nodatacow directory could never
+  hold data. Such a write now allocates new extents in one transaction, with
+  no checksums and no compression, as the kernel does when nocow writeback
+  has no extent to write over. Later writes to those extents go in place.
+  Writes inside extents the file already has still go in place, with the same
+  refusals as before.
+- **`fs.btrfs write --atomic` replaces a nodatacow file (#900).** It used to
+  exit 3 for a `chattr +C` file given any bytes, because the new file it
+  stages in the same directory could not be filled. The replacement is now
+  written into new extents and keeps the NODATACOW flag.
+
+- **A log a kernel before 5.17 left after a directory `fsync` is replayed.**
+  Such a log names the directory's entries by name hash (`DIR_LOG_ITEM`) as well
+  as by index, and a read-write mount refused it. It is now replayed as Linux
+  5.10 replays it, checked against 5.10's own replay of the same volume. A
+  hashed range that does not match its index range is still refused before
+  anything is written.
+
+- `Filesystem::rebuild_missing_device` rebuilds a missing member of a pool onto a blank device from the members that are left, the way `btrfs replace` does on a degraded mount. The new device takes the missing one's devid, device UUID and size. A RAID1, RAID1C3, RAID1C4 or RAID10 stripe is copied from another copy, and a RAID5 stripe is computed again from the rest of its full stripe, parity included. Nothing is written to the remaining members. The rebuilt pool is scrubbed before it is returned, and if the scrub finds any error the rebuild is undone. If a SINGLE, DUP or RAID0 chunk on the missing device has no other copy, the rebuild is refused before anything is written. RAID6 is refused too.
+
+### Fixed
+
+- Building the Btrfs C ABI with rust-fs-core 0.7.0 now enables the core device-handle interface.
+
+- Replacing a RAID1 or RAID5 member after a device-extent read failure rebuilds it from the surviving members and verifies the rebuilt pool before wiping the source superblocks.
+
 ## [0.11.0] — 2026-12-13
 
 ### Added
@@ -1916,6 +1953,7 @@ A tooling release: the library and its C ABI are unchanged.
   the path silently.
 - Both `metadata_uuid` renderings the reference tooling emits are tolerated.
 
+[0.12.0]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.10.0...v0.10.1
