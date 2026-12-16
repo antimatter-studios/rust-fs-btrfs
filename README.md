@@ -384,6 +384,12 @@ page and the crates.io download are the same bytes.
 
 The latest releases; every release, with the reasoning behind each change, is in [CHANGELOG.md](CHANGELOG.md).
 
+### v0.11.0 — 2026-12-13
+
+- `fs.btrfs` supports verified file transfers and recursive import and
+  export. Namespace operations refused by the volume's state exit 4,
+  and missing paths report the JSON error kind `not_found`.
+
 ### v0.10.2 — 2026-10-07
 
 - The release's tarballs are packaged again, by rust-fs-core 0.3.7's release workflow.
@@ -446,13 +452,6 @@ The latest releases; every release, with the reasoning behind each change, is in
 
 - "Find a tree's root" means one thing.
 - One definition of the endian readers.
-
-### v0.6.0 — 2026-08-29
-
-- A whole transaction is written and the kernel judges it.
-- The free-space tree is kept in step.
-- Pool reads: every device is opened and each mapping is answered from the right one.
-- One device of a multi-device pool is refused rather than read as the whole thing.
 
 ## License
 
