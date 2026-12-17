@@ -192,6 +192,8 @@ fallocate_partial_sector  8
 # Free data space left only in pieces, refused where the kernel splits it:
 # one more (#815).
 fallocate_edges_kernel    9
+# The C ABI is compiled only under this crate's ffi feature: four manifest and source cases (#981).
+ffi_is_opt_in             4
 fixture_magic_validation  8
 fixtures_present          2
 format_support_matrix     4
