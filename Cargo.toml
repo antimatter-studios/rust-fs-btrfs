@@ -156,6 +156,10 @@ fs-btrfs-test-support = { path = "tests/support" }
 # deprecated and wraps unsafe-libyaml. Dev-only: it never reaches a
 # consumer of this crate.
 saphyr = "0.0.12"
+# TOML parser for tests/ffi_is_opt_in.rs, which reads this manifest's
+# features rather than scanning its text (#981). MIT OR Apache-2.0.
+# Dev-only: it never reaches a consumer of this crate.
+toml = "1.1.5"
 
 [profile.release]
 lto = true
