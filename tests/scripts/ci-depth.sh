@@ -103,7 +103,8 @@ for name, job in jobs.items():
         continue
     assert RUN_PIPELINE in needs, f"jobs.{name} must need {RUN_PIPELINE}"
     compact = "".join(condition.split())
-    gated = compact == RUN or compact.startswith(f"({RUN})&&")
+    run_compact = "".join(RUN.split())
+    gated = compact == run_compact or compact.startswith(f"({run_compact})&&")
     assert gated, (
         f"jobs.{name} must carry if: {RUN} (or ({RUN}) && ...), not {condition!r}"
     )
@@ -256,12 +257,10 @@ for name in success:
         bad = dict(success)
         bad[name] = {"result": state}
         assert verdict("true", "true", bad).returncode != 0, ("full", name, state)
+        if name in full and state == "skipped":
+            continue
         quick = {n: {"result": "skipped" if n in full else "success"} for n in success}
-        if quick[name]["result"] == "skipped":
-            if state == "skipped":
-                continue
-        else:
-            quick[name] = {"result": state}
+        quick[name] = {"result": state}
         assert verdict("true", "false", quick).returncode != 0, ("quick", name, state)
 print("ci-depth: run-pipeline decision, event planning, and aggregate failure cases passed")
 PY
