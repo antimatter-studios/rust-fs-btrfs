@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Exercise the workflow's actual planner and aggregate, without a VM or fixtures.
+# Exercise the workflow's run-pipeline gate, actual planner and aggregate,
+# without a VM or fixtures.
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 python3 - "$repo/.github/workflows/ci.yml" <<'PY'
@@ -15,22 +16,98 @@ import yaml
 doc = yaml.safe_load(Path(sys.argv[1]).read_text())
 events = doc.get("on", doc.get(True))
 assert {"pull_request", "merge_group", "workflow_dispatch"} <= set(events)
-assert not (events.get("pull_request") or {}).get("branches"), "all stack bases need PR checks"
+pr = events.get("pull_request") or {}
+assert not pr.get("branches"), "all stack bases need PR checks"
+want_types = ["opened", "synchronize", "reopened", "ready_for_review",
+              "converted_to_draft", "labeled", "unlabeled"]
+types = pr.get("types") or []
+for event in want_types:
+    assert event in types, f"pull_request.types is missing {event}: {types}"
 jobs = doc["jobs"]
-# Every job carries the draft guard: true on every event but a draft pull
-# request's own push, which is not a change being judged. What the job's
-# condition says beyond it is what these checks read.
-DRAFT_GUARD = ("github.event_name != 'pull_request' "
-               "|| !github.event.pull_request.draft")
-def without_guard(condition):
-    if condition is None:
-        return None
-    if condition == DRAFT_GUARD:
-        return None
-    prefix = f"({DRAFT_GUARD}) && ("
-    if condition.startswith(prefix) and condition.endswith(")"):
-        return condition[len(prefix):-1]
-    return condition
+
+RUN_PIPELINE = "run-pipeline"
+RUN = "needs.run-pipeline.outputs.run == 'true'"
+PIPELINE_LABEL = "run-pipeline:true"
+
+# One job decides once whether the run does the work. It must run on every
+# event, with no condition and no dependency, and publish its answer.
+gate = jobs.get(RUN_PIPELINE)
+assert gate is not None, f"ci.yml has no {RUN_PIPELINE} job"
+assert "if" not in gate and not gate.get("needs"), (
+    f"jobs.{RUN_PIPELINE} must run on every event, with no if and no needs"
+)
+assert "steps.decide.outputs.run" in str((gate.get("outputs") or {}).get("run", "")), (
+    f"jobs.{RUN_PIPELINE} must publish outputs.run from its decide step"
+)
+decide_step = next((s for s in gate.get("steps", []) if s.get("id") == "decide"), None)
+assert decide_step is not None, f"jobs.{RUN_PIPELINE} has no decide step"
+decide_script = decide_step.get("run", "")
+gate_text = json.dumps(gate)
+assert f"'{PIPELINE_LABEL}'" in gate_text, (
+    f"jobs.{RUN_PIPELINE} does not read the {PIPELINE_LABEL} label"
+)
+
+def decide(event, draft, labelled):
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "output"
+        summary = Path(tmp) / "summary"
+        out.write_text("")
+        summary.write_text("")
+        env = dict(os.environ, EVENT=event, DRAFT=draft, LABELLED=labelled,
+                   GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=str(summary))
+        r = subprocess.run(["bash", "-e", "-c", decide_script], env=env,
+                           capture_output=True, text=True)
+        assert r.returncode == 0, (event, draft, labelled, r.stderr)
+        lines = [l[4:] for l in out.read_text().splitlines() if l.startswith("run=")]
+        return lines[-1] if lines else ""
+
+for event, draft, label, want in [
+    ("pull_request", "true", "false", "false"),
+    ("pull_request", "true", "true", "true"),
+    ("pull_request", "false", "false", "true"),
+    ("push", "", "false", "true"),
+    ("merge_group", "", "false", "true"),
+    ("workflow_dispatch", "", "false", "true"),
+]:
+    got = decide(event, draft, label)
+    assert got == want, (
+        f"{RUN_PIPELINE} says run={got} for event={event} draft={draft} label={label}; "
+        f"it should say {want}"
+    )
+
+def needs_of(job):
+    n = job.get("needs", [])
+    return [n] if isinstance(n, str) else list(n)
+
+# Every other job except the aggregate needs run-pipeline and is gated on its
+# answer. The aggregate always runs and reads the answer itself.
+for name, job in jobs.items():
+    if name == RUN_PIPELINE:
+        continue
+    needs = needs_of(job)
+    condition = str(job.get("if", ""))
+    if name == "ci-ok":
+        assert condition.strip() == "always()", (
+            f"jobs.ci-ok must carry if: always(), not {condition!r}: a draft's required "
+            "check must be red, never skipped"
+        )
+        assert RUN_PIPELINE in needs, f"jobs.ci-ok must need {RUN_PIPELINE}"
+        aggregate_text = json.dumps(job)
+        assert "needs.run-pipeline.outputs.run" in aggregate_text, (
+            "jobs.ci-ok must read needs.run-pipeline.outputs.run and fail when the "
+            "pipeline did not run"
+        )
+        assert "github.event.pull_request.draft" not in condition, (
+            "jobs.ci-ok is skipped on a draft; a skipped required check reads as passing"
+        )
+        continue
+    assert RUN_PIPELINE in needs, f"jobs.{name} must need {RUN_PIPELINE}"
+    compact = "".join(condition.split())
+    gated = compact == RUN or compact.startswith(f"({RUN})&&")
+    assert gated, (
+        f"jobs.{name} must carry if: {RUN} (or ({RUN}) && ...), not {condition!r}"
+    )
+
 planner_step = next(s for s in jobs["changes"]["steps"] if s.get("id") == "c")
 planner = planner_step["run"]
 # GitHub sets every declared step variable, empty when its expression is, so
@@ -39,20 +116,32 @@ planner_env = {k: "" for k in planner_step.get("env", {})}
 assert {"EVENT", "REF", "PR_BASE", "PR_HEAD", "MQ_BASE", "MQ_HEAD",
         "PUSH_BEFORE", "PUSH_AFTER"} <= set(planner_env), planner_env
 aggregate = next(s for s in jobs["ci-ok"]["steps"] if "NEEDS" in s.get("env", {}))
+assert {"NEEDS", "CODE", "RUN"} <= set(aggregate.get("env", {})), (
+    "the ci-ok aggregate step must receive NEEDS, CODE and RUN"
+)
 full = set(json.loads(aggregate["env"]["FULL_JOBS"]))
 assert full <= set(jobs), "the aggregate must not exempt nonexistent jobs"
 assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 
 # Derive every intentionally skipped job from the dependency graph. A new
 # full job must be declared, and a quick job must never receive an exemption.
+def without_run(condition):
+    if condition is None:
+        return None
+    if condition == RUN:
+        return None
+    prefix = f"({RUN}) && ("
+    if condition.startswith(prefix) and condition.endswith(")"):
+        return condition[len(prefix):-1]
+    return condition
+
 expected = {n for n, j in jobs.items()
-            if without_guard(j.get("if")) == "needs.changes.outputs.code == 'true'"}
+            if without_run(j.get("if")) == "needs.changes.outputs.code == 'true'"}
 while True:
     expanded = set(expected)
     for name, job in jobs.items():
-        needs = job.get("needs", [])
-        needs = [needs] if isinstance(needs, str) else needs
-        if name not in ("ci-ok", "ci-ok-gate") and set(needs) & expected:
+        needs = needs_of(job)
+        if name not in ("ci-ok", "ci-ok-gate", RUN_PIPELINE) and set(needs) & expected:
             expanded.add(name)
     if expanded == expected:
         break
@@ -137,27 +226,42 @@ with tempfile.TemporaryDirectory() as tmp:
         assert plan(work, "merge_group", queue, MQ_BASE=mq_base, MQ_HEAD=mq_head) == \
             ["code=" + decision], (mq_base, mq_head)
 
-def verdict(code, results):
-    env = dict(os.environ, CODE=code, NEEDS=json.dumps(results), FULL_JOBS=json.dumps(sorted(full)))
+def verdict(run, code, results):
+    env = dict(os.environ, RUN=run, CODE=code, NEEDS=json.dumps(results),
+               FULL_JOBS=json.dumps(sorted(full)))
     return subprocess.run(["bash", "-c", aggregate["run"]], env=env,
                           capture_output=True, text=True)
 
 success = {n: {"result": "success"} for n in jobs["ci-ok"]["needs"]}
-quick = {n: {"result": "skipped" if n in full else "success"} for n in success}
-for code, results in [("true", success), ("false", quick)]:
-    result = verdict(code, results)
-    assert result.returncode == 0, result.stdout + result.stderr
-
+for run in ["", "false", "invalid"]:
+    result = verdict(run, "true", success)
+    assert result.returncode != 0, (
+        f"RUN={run!r} must fail ci-ok, so a draft without {PIPELINE_LABEL} is red, "
+        "never skipped"
+    )
+    text = result.stdout + result.stderr
+    assert "draft" in text and PIPELINE_LABEL in text, (
+        f"RUN={run!r} must name why: a draft without {PIPELINE_LABEL}; it said: {text}"
+    )
 for code in ["", "invalid"]:
-    assert verdict(code, success).returncode != 0, "a missing decision must fail closed"
+    assert verdict("true", code, success).returncode != 0, "a missing decision must fail closed"
+for code, results in [
+    ("true", success),
+    ("false", {n: {"result": "skipped" if n in full else "success"} for n in success}),
+]:
+    result = verdict("true", code, results)
+    assert result.returncode == 0, result.stdout + result.stderr
 for name in success:
     for state in ["failure", "cancelled", "skipped"]:
         bad = dict(success)
         bad[name] = {"result": state}
-        assert verdict("true", bad).returncode != 0, ("full", name, state)
-        if name not in full or state != "skipped":
-            bad = dict(quick)
-            bad[name] = {"result": state}
-            assert verdict("false", bad).returncode != 0, ("quick", name, state)
-print("ci-depth: event planning, stack triggers, and aggregate failure cases passed")
+        assert verdict("true", "true", bad).returncode != 0, ("full", name, state)
+        quick = {n: {"result": "skipped" if n in full else "success"} for n in success}
+        if quick[name]["result"] == "skipped":
+            if state == "skipped":
+                continue
+        else:
+            quick[name] = {"result": state}
+        assert verdict("true", "false", quick).returncode != 0, ("quick", name, state)
+print("ci-depth: run-pipeline decision, event planning, and aggregate failure cases passed")
 PY

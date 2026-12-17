@@ -96,7 +96,10 @@ for name, job in jobs.items():
     omissions = set()
     if name.endswith("-gate") and any(step.startswith("runner-gate pick ") for step in steps):
         omissions.add("*-gate")
-    elif name in {"changes", "ci-ok"} or re.search(r"\blinux-arm64\b", labels):
+    # run-pipeline decides whether a run does the work and checks nothing in
+    # the tree; tests/ci_profile.rs runs its decide step for every event, and
+    # prove has no work to mirror.
+    elif name in {"changes", "ci-ok", "run-pipeline"} or re.search(r"\blinux-arm64\b", labels):
         omissions.add(name)
     if any("scripts/soak-timing-guards.sh" in step for step in steps):
         omissions.add(f"{name} soak")
