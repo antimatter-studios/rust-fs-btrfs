@@ -3321,10 +3321,13 @@ fn decide(script: &str, event: &str, draft: &str, labelled: &str) -> String {
     std::fs::create_dir_all(&dir).expect("make a scratch directory");
     let output = dir.join("output");
     let summary = dir.join("summary");
+    let step = dir.join("decide.sh");
     std::fs::write(&output, "").unwrap();
     std::fs::write(&summary, "").unwrap();
+    std::fs::write(&step, script).unwrap();
     let status = std::process::Command::new("bash")
-        .args(["-e", "-c", script])
+        .args(["-e"])
+        .arg(&step)
         .env("EVENT", event)
         .env("DRAFT", draft)
         .env("LABELLED", labelled)
