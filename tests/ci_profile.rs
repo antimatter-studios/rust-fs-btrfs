@@ -3315,7 +3315,9 @@ fn decide(script: &str, event: &str, draft: &str, labelled: &str) -> String {
     // Unique per call: the tests that call this run in parallel.
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ci-profile-decide-{}-{call}", std::process::id()));
+    let dir = std::path::PathBuf::from(fs_btrfs_test_support::temp_path!(
+        "ci-profile-decide-{call}"
+    ));
     std::fs::create_dir_all(&dir).expect("make a scratch directory");
     let output = dir.join("output");
     let summary = dir.join("summary");
