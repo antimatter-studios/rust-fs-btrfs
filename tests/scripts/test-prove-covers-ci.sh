@@ -70,6 +70,11 @@ for task in listed:
 
 gaps = []
 for name, job in jobs.items():
+    # run-pipeline decides whether a run does the work and checks nothing in
+    # the tree; tests/ci_profile.rs runs its decide step for every event, and
+    # prove has no work to mirror.
+    if name == "run-pipeline":
+        continue
     steps = [step.get("run", "") for step in job.get("steps", [])]
     labels = str(job.get("runs-on", ""))
     gate = re.search(r"needs\.([\w-]+)\.outputs\.runner", labels)
