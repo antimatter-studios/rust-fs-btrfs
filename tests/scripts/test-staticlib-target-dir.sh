@@ -54,10 +54,13 @@ export CARGO_HOME="$sandbox/cargo-home"
 crate=""
 fresh_crate() {
     crate="$sandbox/$1/rust-fs-btrfs"
-    mkdir -p "$crate/src" "$crate/include" "$sandbox/$1/rust-fs-core/include"
+    mkdir -p "$crate/src" "$crate/include" "$crate/scripts" "$sandbox/$1/rust-fs-core/include"
     cp "$REPO/chores.yml" "$REPO/rust-toolchain.toml" "$crate/"
-    cp "$REPO/include/$LIB.h" "$crate/include/"
-    : > "$sandbox/$1/rust-fs-core/include/fs_core.h"
+    # The task checks the built archive defines what both headers declare
+    # (#981), so the stand-in's headers declare exactly what its lib.rs defines.
+    cp "$REPO/scripts/check-c-abi-symbols.sh" "$crate/scripts/"
+    printf '#include <stdint.h>\nuint32_t fs_btrfs_target_dir_probe(void);\n' > "$crate/include/$LIB.h"
+    printf '#include <stdint.h>\nuint32_t fs_core_target_dir_probe(void);\n' > "$sandbox/$1/rust-fs-core/include/fs_core.h"
     # [workspace] stops cargo walking up into this repository's own manifest.
     cat > "$crate/Cargo.toml" <<EOF
 [package]
@@ -69,9 +72,12 @@ edition = "2021"
 name = "$LIB"
 crate-type = ["staticlib"]
 
+[features]
+ffi = []
+
 [workspace]
 EOF
-    printf '#[no_mangle]\npub extern "C" fn fs_btrfs_target_dir_probe() -> u32 { 819 }\n' > "$crate/src/lib.rs"
+    printf '#[no_mangle]\npub extern "C" fn fs_btrfs_target_dir_probe() -> u32 { 819 }\n#[no_mangle]\npub extern "C" fn fs_core_target_dir_probe() -> u32 { 981 }\n' > "$crate/src/lib.rs"
     (cd "$crate" && cargo generate-lockfile --offline) >> "$log" 2>&1 ||
         fail "$1: cargo generate-lockfile failed; see $log"
 }

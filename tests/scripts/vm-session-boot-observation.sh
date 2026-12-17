@@ -26,7 +26,7 @@ for initial_state in absent stopped; do
     fi
 done
 
-sed 's|"$HARNESS/scripts/vm.sh" session cargo test --features cli "$@"|cargo test --features cli "$@"|' \
+sed 's|"$HARNESS/scripts/vm.sh" session cargo test --features cli,ffi "$@"|cargo test --features cli,ffi "$@"|' \
     "$REPO/scripts/test.sh" > "$sandbox/repo/scripts/test.sh"
 if bash "$sandbox/repo/tests/scripts/vm-down-after-a-run.sh" > "$sandbox/no-session.log" 2>&1; then
     fail "the guard rejects a runner that bypasses the harness session"

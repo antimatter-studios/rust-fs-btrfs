@@ -58,6 +58,11 @@ cli = ["dep:clap", "rust-fs-core/cli"]
 # (kernel 6.12) and fail on the Debian 12 one every other tier boots.
 # `chore test:kernel-new` turns it on; see the [[test]] targets below.
 kernel-new-tests = []
+# The C ABI: src/capi.rs and rust-fs-core's `ffi` module beneath it. Off by
+# default, so a Rust crate depending on this one never compiles a second
+# copy of core's `#[no_mangle]` symbols (rust-fs-core#639, #641; #981).
+# `chore staticlib` and the test tiers ask for it by name.
+ffi = ["rust-fs-core/ffi"]
 # Builds tests/kernel_510/, which only the Dirty-log research workflow's
 # Debian 11 (5.10) job runs, after it makes their fixture (#817).
 kernel-510-research-tests = []
@@ -97,7 +102,9 @@ blake2b_simd = "1.0"
 # rust-fs-core's scripts in place from the ../rust-fs-core checkout that
 # `chore siblings` makes at chores.yml's FS_CORE_SCRIPTS_REF.
 # The library always exposes the C ABI, which accepts a core device handle.
-rust-fs-core = { version = "0", features = ["layers", "ffi"] }
+# Core's `ffi` is turned on by this crate's own `ffi` feature, never here
+# (#981).
+rust-fs-core = { version = "0", features = ["layers"] }
 # The three layers' evidence types are serde data, so the salvage
 # candidate detail derives Serialize and Deserialize. MIT OR Apache-2.0.
 serde = { version = "1", features = ["derive"] }
@@ -144,6 +151,10 @@ required-features = ["kernel-510-research-tests"]
 # Dev-only: it never reaches a consumer of this crate, and it is what
 # tests/test_contract.rs holds every test to.
 fs-btrfs-test-support = { path = "tests/support" }
+# This crate itself, with `ffi`: the capi suites call the C ABI, so every
+# test, example and lint build of this package turns the feature on, while a
+# build of the library alone -- what a consumer gets -- leaves it off (#981).
+rust-fs-btrfs = { path = ".", features = ["ffi"] }
 # YAML parser for tests/ci_profile.rs, which reads .github/workflows/ci.yml
 # and refuses if the debug run that lets the PR gate see an arithmetic
 # overflow has been removed or disabled. That guard hand-rolled its own
@@ -156,6 +167,10 @@ fs-btrfs-test-support = { path = "tests/support" }
 # deprecated and wraps unsafe-libyaml. Dev-only: it never reaches a
 # consumer of this crate.
 saphyr = "0.0.12"
+# TOML parser for tests/ffi_is_opt_in.rs, which reads this manifest's
+# features rather than scanning its text (#981). MIT OR Apache-2.0.
+# Dev-only: it never reaches a consumer of this crate.
+toml = "1.1.5"
 
 [profile.release]
 lto = true
