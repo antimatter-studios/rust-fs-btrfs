@@ -48,9 +48,9 @@ fi
 # What test.sh runs.
 dry() { env -u FS_BTRFS_TEST_NOSYNC "$@" TEST_SH_DRY=1 scripts/test.sh --locked --lib --test main -- --skip suite::z:: 2>/dev/null; }
 plain="$(dry)"
-[ "$plain" = "would run: cargo test --features cli --locked --lib --test main -- --skip suite::z::" ] && ok "without the setting nothing changes" || fail "without the setting: $plain"
-want1="would run: cargo test --features cli --locked --lib --test main -- --skip suite::z::"
-want2="would run: tests/nosync/run.sh cargo test --features cli --locked --test main -- --skip suite::z::"
+[ "$plain" = "would run: cargo test --features cli,ffi --locked --lib --test main -- --skip suite::z::" ] && ok "without the setting nothing changes" || fail "without the setting: $plain"
+want1="would run: cargo test --features cli,ffi --locked --lib --test main -- --skip suite::z::"
+want2="would run: tests/nosync/run.sh cargo test --features cli,ffi --locked --test main -- --skip suite::z::"
 for m in "${mods[@]}"; do want1+=" --skip suite::$m::"; want2+=" suite::$m::"; done
 split="$(dry FS_BTRFS_TEST_NOSYNC=1)"
 if [ "$(uname -s)" = Linux ]; then
@@ -65,9 +65,9 @@ listing="$(FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 scripts/test.sh --locked --test 
 one="$(FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 scripts/test.sh --locked --test main one_test 2>/dev/null)"
 [ "$(wc -l <<<"$one")" = 1 ] && ok "a test asked for by name runs once" || fail "a named test is split: $one"
 other="$(FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 scripts/test.sh --locked --test fuzz_decoders 2>/dev/null)"
-[ "$other" = "would run: cargo test --features cli --locked --test fuzz_decoders" ] && ok "another test program does not run the listed files" || fail "another program: $other"
+[ "$other" = "would run: cargo test --features cli,ffi --locked --test fuzz_decoders" ] && ok "another test program does not run the listed files" || fail "another program: $other"
 lib="$(FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 scripts/test.sh --locked --lib 2>/dev/null)"
-[ "$lib" = "would run: cargo test --features cli --locked --lib" ] && ok "the library alone does not run the listed files" || fail "the library: $lib"
+[ "$lib" = "would run: cargo test --features cli,ffi --locked --lib" ] && ok "the library alone does not run the listed files" || fail "the library: $lib"
 all="$(FS_BTRFS_TEST_NOSYNC=1 TEST_SH_DRY=1 scripts/test.sh --locked 2>/dev/null)"
 if [ "$(uname -s)" = Linux ]; then [ "$(wc -l <<<"$all")" = 2 ] && ok "no choice of program is every program, and is split" || fail "no choice: $all"; fi
 # With no name in the list, the second step would have no filter and run every test.

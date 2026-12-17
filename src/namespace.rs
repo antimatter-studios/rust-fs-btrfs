@@ -1025,6 +1025,8 @@ impl Filesystem {
     /// Refuse a write through a stale handle, leaving a read-only handle to
     /// be refused by the write itself. For a caller that has to read before
     /// it can start the write, such as the C ABI resolving a path (#715).
+    /// Only the C ABI calls it, so it is built with the `ffi` feature (#981).
+    #[cfg(feature = "ffi")]
     pub(crate) fn refuse_stale_write(&self) -> Result<()> {
         if self.writable.is_none() && self.subvolume_writes.is_none() {
             return Ok(());

@@ -330,6 +330,7 @@ dependencies = [
  "crc32c",
  "fs-btrfs-test-support",
  "miniz_oxide",
+ "rust-fs-btrfs",
  "rust-fs-core",
  "rust-lzo1x",
  "ruzstd",

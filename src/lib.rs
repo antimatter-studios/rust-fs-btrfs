@@ -72,7 +72,7 @@
 //! - [`log_tree`] — reading an unreplayed log tree, and a mount that ignores it
 //! - [`layers`] — rust-fs-core's three API layers: volume, primitive with the salvage verbs, files
 //! - [`salvage`] — read-only primitives for a damaged volume, each structure with its verdict
-//! - [`capi`] — the C ABI
+//! - `capi` — the C ABI, built only under the `ffi` feature
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -81,6 +81,7 @@ mod backref;
 pub mod balance;
 pub mod block_group;
 pub mod btree;
+#[cfg(feature = "ffi")]
 pub mod capi;
 pub mod check;
 pub mod chunk;

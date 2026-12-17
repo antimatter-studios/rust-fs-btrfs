@@ -73,18 +73,19 @@ fi
 HARNESS="$REPO/../fs-linux-test-harness"
 # `--features cli` builds the command-line tools (the `rust-fs-btrfs`
 # target requires it), so every tier reaches their tests. The library a
-# consumer links is built without it, and gains nothing from it.
+# consumer links is built without it, and gains nothing from it. `ffi`
+# builds the C ABI the capi suites call (#981).
 WRAP=""
 cargo_test() { # an optional wrapper in WRAP, then cargo's arguments
     if [[ -n "${TEST_SH_DRY:-}" ]]; then
-        echo "would run: ${WRAP:+$WRAP }cargo test --features cli $*"
+        echo "would run: ${WRAP:+$WRAP }cargo test --features cli,ffi $*"
     elif [[ -x "$HARNESS/scripts/vm.sh" ]]; then
         # The Debian 12 guest, unless the caller chose another config:
         # `chore test:kernel-new` points this at the Debian 13 one.
         export FLTH_CONFIG="${FLTH_CONFIG:-$REPO/fs-linux-test-harness.toml}"
-        ${WRAP:+"$WRAP"} "$HARNESS/scripts/vm.sh" session cargo test --features cli "$@"
+        ${WRAP:+"$WRAP"} "$HARNESS/scripts/vm.sh" session cargo test --features cli,ffi "$@"
     else
-        ${WRAP:+"$WRAP"} cargo test --features cli "$@"
+        ${WRAP:+"$WRAP"} cargo test --features cli,ffi "$@"
     fi
 }
 
