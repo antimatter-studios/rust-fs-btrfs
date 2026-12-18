@@ -559,8 +559,8 @@ fn ranges_on_a_selected_subvolume_match_the_kernel_and_preserve_its_snapshot() {
     );
 }
 
-/// What is refused changes nothing: the bytes read the same, and the checker
-/// has nothing to say.
+/// What is refused changes nothing: the bytes read the same, the image is the
+/// same bytes afterwards (its SHA-256), and the checker has nothing to say.
 #[test]
 fn what_is_not_written_yet_is_refused_and_changes_nothing() {
     let scratch = Scratch::new("fallocate-edges-refused");
@@ -578,6 +578,16 @@ fn what_is_not_written_yet_is_refused_and_changes_nothing() {
          fallocate -l 65536 \"$MNT/sub/file\"\n\
          cp --reflink=always \"$MNT/sub/file\" \"$MNT/sub/other\"\nsync",
     );
+    // Asked before the image is hashed, so no guest mount falls between the
+    // two hashes.
+    let ids = guest_kernel_read_ok(
+        &image,
+        "the subvolume's id",
+        "btrfs subvolume list \"$MNT\" | awk '$NF == \"sub\" { print $2 }'",
+    );
+    let id: u64 = ids.trim().parse().unwrap();
+
+    let before_image = sha256_file(&image).unwrap();
     let fs = unsafe { fs_btrfs_mount_rw(c(&image).as_ptr()) };
     assert!(!fs.is_null(), "mount_rw: {}", last_error());
 
@@ -600,12 +610,6 @@ fn what_is_not_written_yet_is_refused_and_changes_nothing() {
     assert_eq!(fs_btrfs_last_errno(), ENOTSUP, "{}", last_error());
 
     // The subvolume's handle refuses what the top level refuses.
-    let ids = guest_kernel_read_ok(
-        &image,
-        "the subvolume's id",
-        "btrfs subvolume list \"$MNT\" | awk '$NF == \"sub\" { print $2 }'",
-    );
-    let id: u64 = ids.trim().parse().unwrap();
     let sub = unsafe { fs_btrfs_open_subvolume(fs, id) };
     assert!(!sub.is_null(), "open_subvolume: {}", last_error());
     let before = read(sub, "/file");
@@ -616,6 +620,11 @@ fn what_is_not_written_yet_is_refused_and_changes_nothing() {
         fs_btrfs_umount(sub);
         fs_btrfs_umount(fs);
     }
+    assert_eq!(
+        before_image,
+        sha256_file(&image).unwrap(),
+        "a refusal wrote to the image"
+    );
     digests_clean(&image, "after everything was refused");
 }
 
