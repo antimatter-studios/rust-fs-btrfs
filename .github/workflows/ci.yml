@@ -490,7 +490,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
+          key: vagrant-box-${{ runner.os }}-${{ runner.arch }}-evidence
       - name: chore tools
         run: chore tools
       - name: Both hole representations match the kernel, shared items too
@@ -650,7 +650,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
+          key: vagrant-box-${{ runner.os }}-${{ runner.arch }}-evidence
       - name: chore fixtures
         if: steps.cache.outputs.cache-hit != 'true'
         run: chore fixtures
@@ -805,7 +805,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
+          key: vagrant-box-${{ runner.os }}-${{ runner.arch }}-evidence
       - name: Written by the setup
         run: scripts/job-writes.sh mark setup
       - name: chore tools
@@ -1153,7 +1153,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
+          key: vagrant-box-${{ runner.os }}-${{ runner.arch }}-evidence
       # The tier starts with `scripts/tools.sh --check`, and a self-hosted
       # runner has no ripgrep until this installs it.
       - name: chore tools
@@ -1264,7 +1264,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
+          key: vagrant-box-${{ runner.os }}-${{ runner.arch }}-evidence
       - name: The guest boots, and its tooling answers
         id: smoke
         run: chore guest-smoke
