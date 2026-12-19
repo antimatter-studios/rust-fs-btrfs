@@ -187,3 +187,67 @@ fn an_export_does_not_ask_for_the_lock() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A writable verb opens the image named by the exact path bytes, not by its
+/// printable spelling with U+FFFD substituted for the invalid byte.
+#[test]
+fn a_writable_verb_opens_the_image_whose_name_is_not_text() {
+    let s = Source::new("odd-write");
+    let mut odd = s.dir.clone().into_os_string().into_vec();
+    odd.extend_from_slice(b"/v\xff.img");
+    let odd = PathBuf::from(std::ffi::OsString::from_vec(odd));
+    fs::rename(&s.image, &odd).unwrap();
+    // A decoy volume under the printable spelling, without /newdir.
+    let decoy = s.dir.join("v\u{fffd}.img");
+    ok(tool("mkfs.btrfs")
+        .args(["-q", "--size", "256M"])
+        .arg(&decoy));
+    let out = tool("fs.btrfs")
+        .arg(&odd)
+        .args(["mkdir", "/newdir"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "mkdir on odd path: {}", stderr(&out));
+    let listed = |image: &Path| -> String {
+        let out = tool("fs.btrfs")
+            .arg(image)
+            .args(["ls", "/"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "ls: {}", stderr(&out));
+        stdout(&out)
+    };
+    assert!(
+        listed(&odd).contains("\"name\": \"newdir\""),
+        "mkdir changed another image, not the one named"
+    );
+    assert!(
+        !listed(&decoy).contains("\"name\": \"newdir\""),
+        "mkdir changed the image under the printable spelling"
+    );
+}
+
+/// fsck.btrfs opens the image named by the exact path bytes, not by its
+/// printable spelling with U+FFFD substituted for the invalid byte.
+#[test]
+fn fsck_checks_the_image_whose_name_is_not_text() {
+    let dir = scratch_dir("odd-fsck");
+    let plain = dir.join("v.img");
+    ok(tool("mkfs.btrfs")
+        .args(["-q", "--size", "256M"])
+        .arg(&plain));
+    let mut odd = dir.clone().into_os_string().into_vec();
+    odd.extend_from_slice(b"/v\xff.img");
+    let odd = PathBuf::from(std::ffi::OsString::from_vec(odd));
+    fs::rename(&plain, &odd).unwrap();
+    // A non-Btrfs decoy under the printable spelling: opening it is an
+    // operational error (exit 8), not a clean volume (exit 0).
+    fs::write(dir.join("v\u{fffd}.img"), b"not btrfs").unwrap();
+    let out = tool("fsck.btrfs").arg(&odd).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "fsck: {}", stderr(&out));
+    assert!(
+        stdout(&out).contains("\"clean\": true"),
+        "fsck did not check the image named: {}",
+        stdout(&out)
+    );
+}
