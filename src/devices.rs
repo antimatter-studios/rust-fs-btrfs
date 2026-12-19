@@ -286,6 +286,22 @@ impl Filesystem {
     /// [`Error::ReadOnly`] unless the mount can write and so can `target`,
     /// and [`Error::UnsupportedFeature`] for every refusal the module
     /// documentation lists, each before anything is written.
+    /// Rebuild the missing member `devid` onto `target` from `survivors`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedFeature`]: rebuilding a missing device is not
+    /// implemented on this tree.
+    pub fn rebuild_missing_device(
+        _survivors: Vec<Arc<dyn BlockDevice>>,
+        devid: u64,
+        _target: Arc<dyn BlockDevice>,
+    ) -> Result<Filesystem> {
+        Err(Error::UnsupportedFeature(format!(
+            "rebuilding missing device {devid} is not implemented"
+        )))
+    }
+
     pub fn replace_device(&mut self, devid: u64, target: Arc<dyn BlockDevice>) -> Result<()> {
         if !target.is_writable() {
             return Err(Error::ReadOnly);

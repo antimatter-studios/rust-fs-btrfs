@@ -34,7 +34,7 @@ use fs_btrfs::fs::Filesystem;
 use fs_btrfs_test_support::copy_sparse;
 use fs_btrfs_test_support::{
     dump_super, fixture, guest_kernel_pool_read, guest_kernel_pool_write, guest_kernel_write_ok,
-    oracle, sha256_hex, temp_path,
+    oracle, sha256_file, sha256_hex, temp_path,
 };
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use std::collections::BTreeMap;
@@ -444,4 +444,219 @@ fn a_replace_that_cannot_be_made_is_refused_and_writes_nothing() {
     assert!(msg.contains("already carries a superblock"), "{msg}");
     unchanged("a member given as the replacement");
     assert_eq!(fs.superblock().num_devices, 1);
+}
+
+/// Rebuild the member at `members[index]`, device `devid`, onto a blank
+/// image while it is MISSING, from the other members alone (#816,
+/// POOL-05), and hold the result to the guest's oracles with the new image
+/// attached in its place and the old one gone: `btrfs check --readonly`,
+/// `btrfs scrub start -B -r` and the kernel reading every file of the
+/// manifest the kernel wrote before. This crate's own reader grades
+/// nothing here.
+fn a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
+    scratch: &Scratch,
+    mut members: Vec<PathBuf>,
+    index: usize,
+    want: BTreeMap<String, (String, String)>,
+) {
+    let before: Vec<_> = members.iter().map(|m| member(m)).collect();
+    let (devid, uuid, recorded, used) = before[index];
+    let old = members[index].clone();
+    let old_len = std::fs::metadata(&old).unwrap().len();
+    // The member is gone: its image is deleted, not just left out.
+    std::fs::remove_file(&old).unwrap();
+    let new = scratch.blank("rebuilt.img", old_len + GROWTH);
+
+    let survivors: Vec<Arc<dyn BlockDevice>> = members
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != index)
+        .map(|(_, m)| open_rw(m))
+        .collect();
+    let survivor_bytes: Vec<_> = members
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != index)
+        .map(|(_, m)| (m.clone(), sha256_file(m).unwrap()))
+        .collect();
+    let fs = Filesystem::rebuild_missing_device(survivors, devid, open_rw(&new))
+        .unwrap_or_else(|e| panic!("rebuilding missing device {devid}: {e}"));
+    drop(fs);
+    for (path, digest) in &survivor_bytes {
+        assert_eq!(
+            &sha256_file(path).unwrap(),
+            digest,
+            "the rebuild wrote to the survivor {}",
+            path.display()
+        );
+    }
+
+    // The new image is the missing device, by devid, UUID and size.
+    members[index] = new.clone();
+    let text = dump_super(&new);
+    assert_eq!(dumped(&text, "dev_item.devid"), devid.to_string(), "{text}");
+    assert_eq!(dumped(&text, "dev_item.uuid"), uuid_text(&uuid), "{text}");
+    assert_eq!(
+        dumped(&text, "dev_item.total_bytes"),
+        recorded.to_string(),
+        "{text}"
+    );
+    assert_eq!(
+        dumped(&text, "dev_item.bytes_used"),
+        used.to_string(),
+        "{text}"
+    );
+
+    // The kernel: check, show, scrub, and every file of the manifest.
+    let images: Vec<String> = members
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let images: Vec<&str> = images.iter().map(String::as_str).collect();
+    let read = guest_kernel_pool_read(
+        &images,
+        &format!(
+            "{SHOW_DEVICES}btrfs scrub start -B -r \"$MNT\" >&2 || echo 'scrub\tfailed'\n{}",
+            list_files("file\\t")
+        ),
+    );
+    assert_eq!(
+        read.check_status, 0,
+        "btrfs check --readonly does not find the rebuilt pool clean:\n{}",
+        read.check
+    );
+    let out = String::from_utf8_lossy(&read.out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&read.out.stderr).into_owned();
+    assert!(
+        read.out.status.success(),
+        "the kernel could not mount and read the rebuilt pool:\n{out}{err}"
+    );
+    assert!(
+        !out.contains("scrub\tfailed"),
+        "btrfs scrub finds errors in the rebuilt pool:\n{err}"
+    );
+    assert_eq!(tagged(&out, "total"), members.len().to_string(), "{out}");
+    let expected: BTreeMap<u64, (u64, u64)> = before
+        .iter()
+        .map(|&(id, _, size, used)| (id, (size, used)))
+        .collect();
+    assert_eq!(
+        shown_devices(&out),
+        expected,
+        "the kernel's devices are not the ones before the member went missing:\n{out}"
+    );
+    assert_eq!(
+        manifest(&out, Some("file")),
+        want,
+        "the kernel reads the rebuilt pool's files differently from how it wrote them"
+    );
+}
+
+/// A missing RAID1 member, every chunk mirrored onto it, rebuilt from the
+/// other copy.
+#[test]
+fn a_missing_raid1_member_is_rebuilt_from_the_other_copy() {
+    let scratch = Scratch::new("rebuild-raid1");
+    let members = vec![
+        scratch.copy("btrfs-pool-a.img"),
+        scratch.copy("btrfs-pool-b.img"),
+    ];
+    let text = std::fs::read_to_string(fixture("btrfs-pool.manifest")).expect("pool manifest");
+    a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
+        &scratch,
+        members,
+        1,
+        manifest(&text, None),
+    );
+}
+
+/// A missing RAID5 member, the lowest devid, data and parity elements both
+/// on it, each computed again from the rest of its full stripe.
+#[test]
+fn a_missing_raid5_member_is_rebuilt_from_parity() {
+    let scratch = Scratch::new("rebuild-raid5");
+    let members = (1..=3)
+        .map(|i| scratch.copy(&format!("btrfs-raid5-nosum-{i}.img")))
+        .collect();
+    let text = std::fs::read_to_string(fixture("btrfs-raid5-nosum.manifest"))
+        .expect("parity pool manifest");
+    a_missing_member_rebuilt_leaves_a_pool_the_kernel_scrubs_clean(
+        &scratch,
+        members,
+        0,
+        manifest(&text, None),
+    );
+}
+
+/// A rebuild with no surviving copy to rebuild from is refused, and so is
+/// one that cannot be made for any other reason, each with every image
+/// exactly as it was: SINGLE data and DUP metadata on the missing device
+/// have no other copy anywhere in the pool.
+#[test]
+fn a_rebuild_without_a_surviving_copy_is_refused_and_writes_nothing() {
+    let scratch = Scratch::new("rebuild-refused");
+    let a = scratch.blank("a.img", 256 * MIB);
+    let b = scratch.blank("b.img", 256 * MIB);
+    let made = oracle("mkfs.btrfs")
+        .args([
+            "-q", "-f", "-s", "4096", "-n", "16384", "-d", "single", "-m", "dup",
+        ])
+        .arg(&a)
+        .arg(&b)
+        .output();
+    assert!(
+        made.status.success(),
+        "mkfs.btrfs: {}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    // mkfs.btrfs puts its DUP metadata and system chunks, and the first
+    // SINGLE data chunk, on device 1: device 1 is the one that goes.
+    let (devid, ..) = member(&a);
+    assert_eq!(devid, 1);
+    let target = scratch.blank("target.img", 320 * MIB);
+    let images = [&a, &b, &target];
+    let before: Vec<_> = images
+        .iter()
+        .map(|p| fs_btrfs_test_support::snapshot_image(p).unwrap())
+        .collect();
+    let unchanged = |what: &str| {
+        for (path, bytes) in images.iter().zip(&before) {
+            fs_btrfs_test_support::assert_image_unchanged(
+                path,
+                bytes,
+                &format!("{what}: {} was written to", path.display()),
+            );
+        }
+    };
+
+    // Device 1 missing: its SINGLE and DUP chunks have no other copy.
+    let msg = Filesystem::rebuild_missing_device(vec![open_rw(&b)], 1, open_rw(&target))
+        .err()
+        .expect("a device with no surviving copy was rebuilt")
+        .to_string();
+    assert!(
+        msg.contains("DUP") || msg.contains("SINGLE") || msg.contains("single"),
+        "the refusal does not name the profile with no other copy: {msg}"
+    );
+    unchanged("SINGLE and DUP chunks with no surviving copy");
+
+    // A device that is given is not missing.
+    let msg =
+        Filesystem::rebuild_missing_device(vec![open_rw(&a), open_rw(&b)], 1, open_rw(&target))
+            .err()
+            .expect("a device that is there was rebuilt")
+            .to_string();
+    assert!(msg.contains("not missing"), "{msg}");
+    unchanged("a device that is given");
+
+    // A target that cannot be written.
+    assert!(matches!(
+        Filesystem::rebuild_missing_device(
+            vec![open_rw(&b)],
+            1,
+            Arc::new(FileDevice::open(&target).expect("open")),
+        ),
+        Err(Error::ReadOnly)
+    ));
+    unchanged("a target that cannot be written");
 }
