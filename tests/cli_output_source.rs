@@ -218,11 +218,11 @@ fn a_writable_verb_opens_the_image_whose_name_is_not_text() {
         stdout(&out)
     };
     assert!(
-        listed(&odd).contains("\"name\":\"newdir\""),
+        listed(&odd).contains("\"name\": \"newdir\""),
         "mkdir changed another image, not the one named"
     );
     assert!(
-        !listed(&decoy).contains("\"name\":\"newdir\""),
+        !listed(&decoy).contains("\"name\": \"newdir\""),
         "mkdir changed the image under the printable spelling"
     );
 }
@@ -246,7 +246,7 @@ fn fsck_checks_the_image_whose_name_is_not_text() {
     let out = tool("fsck.btrfs").arg(&odd).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "fsck: {}", stderr(&out));
     assert!(
-        stdout(&out).contains("\"clean\":true"),
+        stdout(&out).contains("\"clean\": true"),
         "fsck did not check the image named: {}",
         stdout(&out)
     );
