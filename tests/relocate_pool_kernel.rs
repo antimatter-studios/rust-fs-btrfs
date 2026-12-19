@@ -525,9 +525,10 @@ fn removing_a_member_with_data_and_dup_metadata_evacuates_it() {
     removal_evacuates_a_member("dup");
 }
 
-/// A pool in a mirrored `profile` of `copies` copies, with one member more
-/// than that, has a member holding its data and metadata removed: every
-/// group moves, in its own profile, onto `copies` members of those left,
+/// A pool in a mirrored `profile` of `copies` copies (or a striped one over
+/// `copies` members), with one member more than that, has a member holding
+/// its data and metadata removed: every group moves, in its own profile,
+/// onto `copies` members of those left,
 /// and they are a pool `btrfs check` finds clean, `btrfs scrub` finds no
 /// error in and the kernel reads whole (#816, POOL-03).
 fn removal_evacuates_a_mirrored_member(profile: &str, copies: usize) {
@@ -686,6 +687,23 @@ fn removing_a_member_of_a_raid1c3_pool_evacuates_it() {
 #[test]
 fn removing_a_member_of_a_raid1c4_pool_evacuates_it() {
     removal_evacuates_a_mirrored_member("raid1c4", 4);
+}
+
+/// RAID10, RAID5 and RAID6 groups are striped over every member, so each
+/// moves into a new group of its profile over all the members left (#816).
+#[test]
+fn removing_a_member_of_a_raid10_pool_evacuates_it() {
+    removal_evacuates_a_mirrored_member("raid10", 4);
+}
+
+#[test]
+fn removing_a_member_of_a_raid5_pool_evacuates_it() {
+    removal_evacuates_a_mirrored_member("raid5", 3);
+}
+
+#[test]
+fn removing_a_member_of_a_raid6_pool_evacuates_it() {
+    removal_evacuates_a_mirrored_member("raid6", 4);
 }
 
 /// The one system block group of `fs`.
