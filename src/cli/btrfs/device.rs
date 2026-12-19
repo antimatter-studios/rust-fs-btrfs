@@ -41,7 +41,7 @@ pub fn open(target: &OsString, offset: u64) -> Result<Arc<dyn BlockRead>, CliErr
 /// Open `target` read-write, `offset` bytes in.
 pub fn open_rw(target: &OsString, offset: u64) -> Result<Arc<dyn BlockDevice>, CliError> {
     let name = target.to_string_lossy();
-    let dev = FileDevice::open_rw(&*name)
+    let dev = FileDevice::open_rw(std::path::Path::new(target))
         .map_err(|e| CliError::failed(format!("open {name} read-write: {e}")))?;
     let size = dev.size_bytes();
     if offset == 0 {

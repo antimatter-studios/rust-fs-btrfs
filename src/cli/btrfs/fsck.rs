@@ -121,7 +121,7 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
     let offset = *matches.get_one::<u64>("offset").expect("defaulted");
 
     let dev: Arc<dyn BlockRead> = Arc::new(
-        FileDevice::open(&*name)
+        FileDevice::open(std::path::Path::new(target))
             .map_err(|e| CliError::failed(format!("open {name}: {e}")).with_code(OPERATIONAL))?,
     );
     let dev: Arc<dyn BlockRead> = if offset == 0 {
