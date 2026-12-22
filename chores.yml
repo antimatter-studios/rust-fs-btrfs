@@ -401,6 +401,8 @@ tasks:
         --not-covered "ci-ok: GitHub job aggregation"
         --not-covered "unit soak: opt-in timing stress run"
         --not-covered "test-arm64: native arm64 coverage requires an arm64 Linux host"
+        --not-covered "cli-windows-x86_64: the Windows release zip requires Windows"
+        --not-covered "cli-windows-arm64: the Windows release zip requires Windows"
         --not-covered "cli packaging: Linux x86_64 release tarball layout"
         lint test:scripts test:unit tools test:hole-prealloc fixtures test
         test:images guest-smoke test:kernel-new test:staged-cli check:semver
