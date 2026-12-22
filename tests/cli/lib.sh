@@ -12,6 +12,9 @@ set -uo pipefail
 
 NAME="$(basename "$0" .sh)"
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
+# On Windows (Git Bash) the tools are Windows programs and cannot open /d/a/...;
+# D:/a/... is the same directory in a form both they and bash read.
+if command -v cygpath >/dev/null 2>&1; then REPO="$(cygpath -m "$REPO")"; fi
 CRATE="$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$REPO/Cargo.toml" | head -n 1)"
 
 passed=0
@@ -30,9 +33,11 @@ check() {
 }
 
 # jq_check DESCRIPTION FILTER FILE: ok if jq -e FILTER holds for FILE.
+# FILE is read on stdin, so bash opens it: a Windows jq cannot open the /proc
+# path that <(...) is there.
 jq_check() {
     local what="$1" filter="$2" file="$3"
-    if jq -e "$filter" "$file" >/dev/null 2>&1; then
+    if jq -e "$filter" <"$file" >/dev/null 2>&1; then
         ok
     else
         fail "$what: jq -e '$filter' is false for: $(head -c 2000 "$file")"
@@ -59,6 +64,12 @@ fixture_copy() {
 
 mkdir -p "$REPO/tmp"
 SANDBOX="$(mktemp -d "$REPO/tmp/cli-$NAME.XXXXXX")"
+if command -v cygpath >/dev/null 2>&1; then
+    SANDBOX="$(cygpath -m "$SANDBOX")"
+    # jq.exe ends every line it prints with CRLF, and a listing built from
+    # it then never equals one built in bash. pipefail keeps jq -e's status.
+    jq() { command jq "$@" | tr -d '\r'; }
+fi
 trap 'rm -rf "$SANDBOX"' EXIT HUP INT TERM
 
 finish() {

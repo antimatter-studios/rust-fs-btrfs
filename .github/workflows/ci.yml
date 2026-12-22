@@ -1511,10 +1511,9 @@ jobs:
           name: tier-logs-cli-windows-x86_64
           path: tmp/logs/*.log
           if-no-files-found: error
-      - name: Memory the job held
-        if: always()
-        shell: bash
-        run: scripts/job-memory.sh report 4096
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   cli-windows-arm64-gate:
     if: needs.run-pipeline.outputs.run == 'true'
@@ -1626,10 +1625,9 @@ jobs:
           name: tier-logs-cli-windows-arm64
           path: tmp/logs/*.log
           if-no-files-found: error
-      - name: Memory the job held
-        if: always()
-        shell: bash
-        run: scripts/job-memory.sh report 4096
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   semver-gate:
     if: needs.run-pipeline.outputs.run == 'true'
