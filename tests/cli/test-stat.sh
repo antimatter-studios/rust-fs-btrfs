@@ -83,4 +83,92 @@ check "stat with no path prints nothing on stdout" test ! -s "$SANDBOX/u.out"
 
 check "stat left the image as it was" cmp -s "$img" "$SANDBOX/before.img"
 
+# AN ARGUMENT THAT IS NOT VALID UNICODE (#988), for every verb that takes a
+# path or a name. On Windows an argument is UTF-16, and one holding an unpaired
+# surrogate names nothing on the volume: it is a usage error naming it, and
+# nothing is written, in the image or beside it. Elsewhere an argument is bytes
+# and so is a Btrfs name, so the same surrogate's bytes are a name like any other.
+bad="$SANDBOX/not-unicode.img"
+sparse_copy "$SANDBOX/before.img" "$bad"
+if command -v cygpath >/dev/null 2>&1; then
+    # Git Bash cannot spell an unpaired surrogate, so PowerShell starts the
+    # tool, with "/a" and a lone high surrogate for each @BAD@. Its stdin is empty.
+    cat >"$SANDBOX/run.ps1" <<'PS1'
+$ErrorActionPreference = 'Stop'
+$start = [System.Diagnostics.ProcessStartInfo]::new('fs.btrfs.exe')
+$start.UseShellExecute = $false
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$start.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$start.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
+$out, $err, $rest = $args
+foreach ($arg in $rest) {
+    if ($arg -ceq '@BAD@') { $arg = '/a' + [char]0xD800 }
+    $start.ArgumentList.Add($arg)
+}
+$tool = [System.Diagnostics.Process]::Start($start)
+$tool.StandardInput.Close()
+$stdout = $tool.StandardOutput.ReadToEndAsync()
+$stderr = $tool.StandardError.ReadToEndAsync()
+$tool.WaitForExit()
+[System.IO.File]::WriteAllText($out, $stdout.Result)
+[System.IO.File]::WriteAllText($err, $stderr.Result)
+exit $tool.ExitCode
+PS1
+    mkdir "$SANDBOX/tree"
+    printf 'x' >"$SANDBOX/tree/x"
+    # not_unicode VERB ARGUMENT...
+    not_unicode() {
+        local status=0
+        rm -f "$SANDBOX/b.out" "$SANDBOX/b.err"
+        pwsh -NoProfile -NonInteractive -File "$SANDBOX/run.ps1" \
+            "$SANDBOX/b.out" "$SANDBOX/b.err" "$bad" "$@" </dev/null || status=$?
+        check "$* is a usage error, exit 2, not $status" test "$status" -eq 2
+        check "$* prints nothing on stdout" test -f "$SANDBOX/b.out" -a ! -s "$SANDBOX/b.out"
+        jq_check "$* names the argument and says it is not Unicode" \
+            '.code == 2 and (.error | contains("/a\ufffd") and contains("not valid Unicode"))' "$SANDBOX/b.err"
+    }
+    not_unicode ls @BAD@
+    not_unicode ls --recursive @BAD@
+    not_unicode stat @BAD@
+    not_unicode read @BAD@
+    not_unicode export @BAD@ -
+    not_unicode export @BAD@ "$SANDBOX/exported"
+    not_unicode export --recursive @BAD@ "$SANDBOX/exported"
+    not_unicode import "$SANDBOX/tree/x" @BAD@
+    not_unicode import --recursive "$SANDBOX/tree" @BAD@
+    not_unicode xattr @BAD@
+    not_unicode xattr /f @BAD@
+    not_unicode write @BAD@
+    not_unicode write --atomic @BAD@
+    not_unicode mkdir @BAD@
+    not_unicode mkdir --parents @BAD@
+    not_unicode create @BAD@
+    not_unicode rm @BAD@
+    not_unicode rmdir @BAD@
+    not_unicode ln @BAD@ /new
+    not_unicode ln /f @BAD@
+    not_unicode ln -s @BAD@ /new
+    not_unicode mv @BAD@ /new
+    not_unicode mv /f @BAD@
+    not_unicode truncate @BAD@ 0
+    not_unicode defragment @BAD@
+    not_unicode subvolume create @BAD@
+    not_unicode subvolume delete @BAD@
+    not_unicode subvolume snapshot / @BAD@
+    not_unicode subvolume snapshot @BAD@ /new
+    check "a refused export makes no file or directory" test ! -e "$SANDBOX/exported"
+    check "the refused verbs left the image as it was" cmp -s "$bad" "$SANDBOX/before.img"
+else
+    surrogate=$'/a\xed\xa0\x80'
+    fs.btrfs "$bad" create "$surrogate" >/dev/null 2>&1
+    check "create a name holding a surrogate's bytes exits 0" test $? -eq 0
+    fs.btrfs "$bad" stat "$surrogate" >"$SANDBOX/surrogate.json" 2>/dev/null
+    jq_check "stat keeps a surrogate's exact bytes" \
+        '.path_hex == "2f61eda080" and .type == "file"' "$SANDBOX/surrogate.json"
+    fs.btrfs "$bad" rm "$surrogate" >/dev/null 2>&1
+    check "rm a name holding a surrogate's bytes exits 0" test $? -eq 0
+fi
+
 finish
