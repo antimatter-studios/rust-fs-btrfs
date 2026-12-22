@@ -144,7 +144,8 @@ bash and fish completions, written by the binary itself from the arguments it
 parses (`rust-fs-btrfs generate man|completions SHARE`), so they cannot
 describe a flag it does not take.
 
-The release tarball, `rust-fs-btrfs-<version>-<platform>.tar.gz`, is an install
+The release tarball, `rust-fs-btrfs-<version>-<platform>.tar.gz` (a `.zip` for
+Windows, with a copy of the program for each name), is an install
 prefix: `bin/rust-fs-btrfs` and `bin/fs.btrfs` (a relative symlink to it),
 `share/man/man1/`, the completions under `share/zsh/site-functions/`,
 `share/bash-completion/completions/` and `share/fish/vendor_completions.d/`,

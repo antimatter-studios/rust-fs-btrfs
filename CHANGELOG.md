@@ -9,6 +9,20 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-22
+
+### Added
+
+- Releases carry the command-line tools for Windows, as `windows-x86_64` and `windows-arm64` zips.
+
+### Changed
+
+- **Breaking:** the C ABI (`capi`, and rust-fs-core's `ffi` beneath it) is built only under the new `ffi` feature. A consumer of the static library or the `fs_btrfs_*` functions now asks for `features = ["ffi"]`; a Rust crate that depends on this one no longer compiles a second copy of core's `#[no_mangle]` symbols.
+
+### Fixed
+
+- `fs.btrfs` writable verbs and `fsck.btrfs` open a target by its exact path bytes, so a non-UTF-8 image name is neither missed nor replaced by its printable spelling.
+
 ## [0.12.0] — 2026-12-16
 
 ### Added
@@ -1953,6 +1967,7 @@ A tooling release: the library and its C ABI are unchanged.
   the path silently.
 - Both `metadata_uuid` renderings the reference tooling emits are tolerated.
 
+[0.13.0]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/antimatter-studios/rust-fs-btrfs/compare/v0.10.1...v0.10.2
