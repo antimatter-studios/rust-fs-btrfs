@@ -18,7 +18,7 @@
 //! gives the library's own reason.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -762,22 +762,35 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
         .copied()
         .unwrap_or(0);
     match verb {
-        "ls" if sub.get_flag("recursive") => ls_recursive(
-            device::mount(target, offset)?,
-            path_arg(sub),
-            sub,
-            Format::of(matches, &std::env::args_os().collect::<Vec<_>>()),
-        ),
-        "ls" => ls(&device::mount(target, offset)?, path_arg(sub)),
-        "stat" => stat(&device::mount(target, offset)?, path_arg(sub)),
-        "read" => read(
-            target,
-            &device::mount(target, offset)?,
-            path_arg(sub),
-            sub.get_one("output"),
-        ),
+        "ls" if sub.get_flag("recursive") => {
+            let path = path_arg(sub)?;
+            ls_recursive(
+                device::mount(target, offset)?,
+                path,
+                sub,
+                Format::of(matches, &std::env::args_os().collect::<Vec<_>>()),
+            )
+        }
+        "ls" => {
+            let path = path_arg(sub)?;
+            ls(&device::mount(target, offset)?, path)
+        }
+        "stat" => {
+            let path = path_arg(sub)?;
+            stat(&device::mount(target, offset)?, path)
+        }
+        "read" => {
+            let path = path_arg(sub)?;
+            read(
+                target,
+                &device::mount(target, offset)?,
+                path,
+                sub.get_one("output"),
+            )
+        }
         "export" => {
             let request = transfer::ExportRequest::from_matches(sub)?;
+            os_bytes(&request.path)?;
             let tree = transfer::TreeOptions::from_matches(sub)?;
             let root = device::mount(target, offset)?;
             if tree.recursive {
@@ -810,17 +823,24 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
         "write" if sub.get_one::<u64>("at").is_some() => Err(CliError::not_implemented(
             "positioned write (--at) is not supported",
         )),
-        "xattr" => xattr(
-            target,
-            &device::mount(target, offset)?,
-            path_arg(sub),
-            sub.get_one::<OsString>("name").map(os_bytes),
-            sub.get_one("output"),
-        ),
-        "write" if sub.get_flag("atomic") => {
-            super::atomic::write_atomic(target, offset, path_arg(sub))
+        "xattr" => {
+            let path = path_arg(sub)?;
+            let name = sub
+                .get_one::<OsString>("name")
+                .map(|name| os_bytes(name))
+                .transpose()?;
+            xattr(
+                target,
+                &device::mount(target, offset)?,
+                path,
+                name,
+                sub.get_one("output"),
+            )
         }
-        "write" => write(target, offset, path_arg(sub)),
+        "write" if sub.get_flag("atomic") => {
+            super::atomic::write_atomic(target, offset, path_arg(sub)?)
+        }
+        "write" => write(target, offset, path_arg(sub)?),
         "mkdir" if sub.get_flag("parents") => mkdir_parents(target, offset, sub),
         "mkdir" | "create" | "rm" | "rmdir" | "ln" | "mv" => names(target, offset, verb, sub),
         "truncate" => truncate(target, offset, sub),
@@ -838,22 +858,39 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
     }
 }
 
-fn path_arg(sub: &ArgMatches) -> &[u8] {
-    let path = sub
-        .get_one::<OsString>("path")
-        .expect("clap requires or defaults the path");
-    os_bytes(path)
+fn path_arg(sub: &ArgMatches) -> Result<&[u8], CliError> {
+    named_arg(sub, "path")
 }
 
+/// The path argument `id` as bytes. Every verb asks for it before it opens
+/// the image, so an argument that names nothing is refused with nothing
+/// written.
+fn named_arg<'m>(sub: &'m ArgMatches, id: &str) -> Result<&'m [u8], CliError> {
+    os_bytes(
+        sub.get_one::<OsString>(id)
+            .expect("clap requires or defaults the path"),
+    )
+}
+
+/// A path or name as the bytes the filesystem compares: Btrfs names are
+/// bytes and need not be UTF-8.
 #[cfg(unix)]
-fn os_bytes(s: &OsString) -> &[u8] {
+pub(super) fn os_bytes(s: &OsStr) -> Result<&[u8], CliError> {
     use std::os::unix::ffi::OsStrExt;
-    s.as_bytes()
+    Ok(s.as_bytes())
 }
 
+/// On Windows an argument is UTF-16, and a name is its UTF-8. One that is
+/// not valid Unicode (an unpaired surrogate) names nothing on the volume, so
+/// it is refused, never read as the empty path (#988).
 #[cfg(not(unix))]
-fn os_bytes(s: &OsString) -> &[u8] {
-    s.to_str().map(str::as_bytes).unwrap_or_default()
+pub(super) fn os_bytes(s: &OsStr) -> Result<&[u8], CliError> {
+    s.to_str().map(str::as_bytes).ok_or_else(|| {
+        CliError::usage(format!(
+            "{} is not valid Unicode, so it cannot name anything on the volume",
+            s.to_string_lossy()
+        ))
+    })
 }
 
 /// The namespace verbs: each opens the image read-write, makes one change
@@ -864,7 +901,12 @@ fn names(
     verb: &str,
     sub: &ArgMatches,
 ) -> Result<Outcome, CliError> {
-    let path = path_arg(sub);
+    let path = path_arg(sub)?;
+    let source = match verb {
+        "ln" => named_arg(sub, "target")?,
+        "mv" => named_arg(sub, "source")?,
+        _ => &[],
+    };
     let dev = device::open_rw(target, offset)?;
     let mut fs = Filesystem::mount_rw(dev).map_err(|e| {
         btrfs_error(
@@ -908,7 +950,6 @@ fn names(
             ("removed", None)
         }
         "ln" => {
-            let source = os_bytes(sub.get_one::<OsString>("target").expect("clap requires it"));
             if sub.get_flag("symbolic") {
                 let ino = fs
                     .symlink(parent.ino, name, source, parent.uid, parent.gid)
@@ -923,7 +964,6 @@ fn names(
             }
         }
         "mv" => {
-            let source = os_bytes(sub.get_one::<OsString>("source").expect("clap requires it"));
             let (from, from_name) = split_parent(&fs, source)?;
             // A directory moved over another one: that one must be empty.
             if let (Ok(moved), Ok(over)) =
@@ -951,6 +991,14 @@ fn names(
 fn subvolume(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliError> {
     let (verb, sub) = sub.subcommand().expect("clap requires a subvolume verb");
     let mode = mode_arg(sub)?;
+    let path = match verb {
+        "create" | "delete" | "snapshot" => path_arg(sub)?,
+        _ => &[],
+    };
+    let source = match verb {
+        "snapshot" => named_arg(sub, "source")?,
+        _ => &[],
+    };
     let dev = device::open_rw(target, offset)?;
     let mut fs = Filesystem::mount_rw(dev).map_err(|e| {
         btrfs_error(
@@ -967,7 +1015,6 @@ fn subvolume(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome
     let named = format!("subvolume {id}");
     match verb {
         "create" => {
-            let path = path_arg(sub);
             let (parent, name) = split_parent(&fs, path)?;
             refuse_taken(&fs, parent.ino, name, path)?;
             let id = fs
@@ -981,7 +1028,6 @@ fn subvolume(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome
             .with_text(format!("created subvolume {} (id {id})", show(path))))
         }
         "delete" => {
-            let path = path_arg(sub);
             let (parent, name) = split_parent(&fs, path)?;
             let id = fs.subvolume_at(path).map_err(|e| state_error(path, e))?;
             fs.delete_subvolume(parent.ino, name)
@@ -994,8 +1040,6 @@ fn subvolume(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome
             .with_text(format!("deleted subvolume {} (id {id})", show(path))))
         }
         "snapshot" => {
-            let source = os_bytes(sub.get_one::<OsString>("source").expect("clap requires it"));
-            let path = path_arg(sub);
             let read_only = sub.get_flag("read-only");
             let from = fs
                 .subvolume_at(source)
@@ -1060,7 +1104,7 @@ fn mode_arg(sub: &ArgMatches) -> Result<u32, CliError> {
 /// tried first on a copy whose writes stay in memory: one refused part of the
 /// way (no space, no inode numbers) leaves the image as it was.
 fn mkdir_parents(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliError> {
-    let path = path_arg(sub);
+    let path = path_arg(sub)?;
     let mode = mode_arg(sub)?;
     let chain = chain(&device::mount(target, offset)?, path)?;
     if !chain.is_empty() {
@@ -1309,7 +1353,7 @@ fn plan<'p>(steps: &mut Vec<Step<'p>>, step: Step<'p>) -> Here {
 
 /// Set a file's length, as one committed transaction.
 fn truncate(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliError> {
-    let path = path_arg(sub);
+    let path = path_arg(sub)?;
     let size = *sub.get_one::<u64>("size").expect("clap requires it");
     let dev = device::open_rw(target, offset)?;
     let mut fs = Filesystem::mount_rw(dev).map_err(|e| {
@@ -1328,7 +1372,7 @@ fn truncate(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome,
 }
 
 fn defragment(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliError> {
-    let path = path_arg(sub);
+    let path = path_arg(sub)?;
     let size = match sub.get_one::<String>("target") {
         None => fs_btrfs::defrag::DEFRAG_TARGET,
         Some(spec) => super::mkfs::parse_bytes(spec)
@@ -2161,7 +2205,7 @@ fn export(
     request: &transfer::ExportRequest,
     options: transfer::ExportOptions,
 ) -> Result<Outcome, CliError> {
-    let path = os_bytes(&request.path);
+    let path = os_bytes(&request.path)?;
     let found = root
         .resolve_path_bytes(path)
         .map_err(|e| read_error(path, e))?;
@@ -2240,7 +2284,7 @@ struct TreeExport<'a> {
 
 impl TreeExport<'_> {
     fn resolve(&self, path: &Path) -> Result<(Vec<u8>, fs_btrfs::subvol::PathTarget), CliError> {
-        let bytes = os_bytes(&path.as_os_str().to_owned()).to_vec();
+        let bytes = os_bytes(path.as_os_str())?.to_vec();
         let target = self
             .root
             .resolve_path_bytes(&bytes)
@@ -2386,10 +2430,11 @@ impl transfer::TreeSource for TreeExport<'_> {
             self.last = Some((path.to_path_buf(), target));
         }
         let (last, target) = self.last.as_ref().expect("resolved above");
+        let name = os_bytes(last.as_os_str())?;
         target
             .fs(self.root)
             .read_at(target.inode.ino, offset, buf)
-            .map_err(|e| btrfs_error(os_bytes(&last.as_os_str().to_owned()), e))
+            .map_err(|e| btrfs_error(name, e))
     }
 }
 

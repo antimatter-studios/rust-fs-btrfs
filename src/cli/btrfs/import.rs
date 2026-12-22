@@ -51,7 +51,7 @@ use fs_core::cli::transfer::{
 use fs_core::cli::{CliError, Outcome};
 
 use super::device;
-use super::fs::{btrfs_error, show, state_error};
+use super::fs::{btrfs_error, os_bytes, show, state_error};
 
 /// The permission bits of an imported file and of a directory a tree
 /// import makes: `create`'s and `mkdir`'s defaults.
@@ -169,15 +169,12 @@ impl<'a> Sink<'a> {
     }
 }
 
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> &[u8] {
-    use std::os::unix::ffi::OsStrExt;
-    s.as_bytes()
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> &[u8] {
-    s.to_str().map(str::as_bytes).unwrap_or_default()
+/// What a source on this machine supplies (a file's name, a symbolic link's
+/// target, an attribute's name) as the bytes to store. One that is not valid
+/// Unicode is refused as the volume's limit, not as a usage error: no
+/// argument spelled it.
+fn stored_bytes(s: &OsStr) -> Result<&[u8], CliError> {
+    os_bytes(s).map_err(|e| CliError::refused(e.message))
 }
 
 /// A name a Btrfs directory can hold: not empty, `.` or `..`, no NUL, at
@@ -262,7 +259,7 @@ impl FileSink for Sink<'_> {
     }
 
     fn stage(&mut self, path: &Path, replace: bool) -> Result<(), CliError> {
-        let what = os_bytes(path.as_os_str()).to_vec();
+        let what = os_bytes(path.as_os_str())?.to_vec();
         self.ro = None;
         let mut fs = self.mount_rw()?;
         let (parent, name) = parent_of(&fs, &what)?;
@@ -389,12 +386,12 @@ impl FileSink for Sink<'_> {
 
 impl TreeSink for Sink<'_> {
     fn validate_name(&mut self, _parent: &Path, name: &OsStr) -> Result<OsString, CliError> {
-        checked_name(os_bytes(name))?;
+        checked_name(stored_bytes(name)?)?;
         Ok(name.to_os_string())
     }
 
     fn create_dir(&mut self, path: &Path) -> Result<bool, CliError> {
-        let what = os_bytes(path.as_os_str()).to_vec();
+        let what = os_bytes(path.as_os_str())?.to_vec();
         let mut fs = self.mount_rw()?;
         let (parent, name) = parent_of(&fs, &what)?;
         match fs.lookup(parent.ino, name) {
@@ -422,13 +419,13 @@ impl TreeSink for Sink<'_> {
     }
 
     fn create_symbolic_link(&mut self, path: &Path, target: &Path) -> Result<(), CliError> {
-        let what = os_bytes(path.as_os_str()).to_vec();
+        let what = os_bytes(path.as_os_str())?.to_vec();
         let mut fs = self.mount_rw()?;
         let (parent, name) = parent_of(&fs, &what)?;
         fs.symlink(
             parent.ino,
             name,
-            os_bytes(target.as_os_str()),
+            stored_bytes(target.as_os_str())?,
             parent.uid,
             parent.gid,
         )
@@ -438,9 +435,9 @@ impl TreeSink for Sink<'_> {
     }
 
     fn create_hard_link(&mut self, path: &Path, existing: &Path) -> Result<(), CliError> {
-        let what = os_bytes(path.as_os_str()).to_vec();
+        let what = os_bytes(path.as_os_str())?.to_vec();
         let mut fs = self.mount_rw()?;
-        let ino = entry_ino(&fs, os_bytes(existing.as_os_str()))?;
+        let ino = entry_ino(&fs, os_bytes(existing.as_os_str())?)?;
         let (parent, name) = parent_of(&fs, &what)?;
         fs.link(ino, parent.ino, name)
             .map_err(|e| state_error(&what, e))?;
@@ -454,7 +451,7 @@ impl TreeSink for Sink<'_> {
         accessed: Option<SystemTime>,
         modified: Option<SystemTime>,
     ) -> Result<(), CliError> {
-        let what = os_bytes(path.as_os_str()).to_vec();
+        let what = os_bytes(path.as_os_str())?.to_vec();
         let mut fs = self.mount_rw()?;
         let ino = entry_ino(&fs, &what)?;
         fs.set_times(ino, accessed.map(stored_time), modified.map(stored_time))
@@ -468,10 +465,10 @@ impl TreeSink for Sink<'_> {
         path: &Path,
         attribute: &ExtendedAttribute,
     ) -> Result<(), CliError> {
-        let what = os_bytes(path.as_os_str()).to_vec();
+        let what = os_bytes(path.as_os_str())?.to_vec();
         let mut fs = self.mount_rw()?;
         let ino = entry_ino(&fs, &what)?;
-        fs.set_xattr(ino, os_bytes(&attribute.name), &attribute.value)
+        fs.set_xattr(ino, stored_bytes(&attribute.name)?, &attribute.value)
             .map_err(|e| state_error(&what, e))?;
         self.rw = Some(fs);
         Ok(())
@@ -511,6 +508,8 @@ fn stored_time(time: SystemTime) -> (i64, u32) {
 /// `import [--recursive] [--replace] [--verify] SOURCE PATH`.
 pub fn import(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliError> {
     let request = ImportRequest::from_matches(sub)?;
+    // Before the image is opened, or a tree's items are reported one by one.
+    os_bytes(request.path.as_os_str())?;
     let tree = ImportTreeOptions::from_matches(sub)?;
     let options = ImportOptions::from_matches(sub)?;
     // Holes are not kept: this sink writes every byte, so --preserve=sparse
