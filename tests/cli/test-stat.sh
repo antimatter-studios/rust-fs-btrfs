@@ -59,7 +59,13 @@ jq_check "stat reports the symlink, not its target" \
     '.type == "symlink" and .target == "f" and .size == 1' "$SANDBOX/link.json"
 fs.btrfs "$img" stat "$raw" >"$SANDBOX/raw.json" 2>/dev/null
 check "stat resolves a non-UTF-8 path" test $? -eq 0
-jq_check "stat keeps the exact path bytes" '.path_hex == "2f7261772dff" and .type == "file"' "$SANDBOX/raw.json"
+if command -v cygpath >/dev/null 2>&1; then
+    # A Windows argument is text, never raw bytes: Git Bash hands the byte FF
+    # over as U+00FF, so that is the name, written and looked up.
+    jq_check "stat keeps the exact path a Windows argument holds" '.path == "/raw-\u00ff" and .type == "file"' "$SANDBOX/raw.json"
+else
+    jq_check "stat keeps the exact path bytes" '.path_hex == "2f7261772dff" and .type == "file"' "$SANDBOX/raw.json"
+fi
 
 sparse_copy "$img" "$SANDBOX/offset.img" 1
 fs.btrfs --offset 1048576 "$SANDBOX/offset.img" stat /f >"$SANDBOX/offset.json" 2>/dev/null
