@@ -385,6 +385,23 @@ page and the crates.io download are the same bytes.
 
 The latest releases; every release, with the reasoning behind each change, is in [CHANGELOG.md](CHANGELOG.md).
 
+### v0.13.0 — 2026-12-22
+
+- Releases carry the command-line tools for Windows, on x86_64 and arm64,
+  as zips.
+- **Breaking:** the C ABI is behind an `ffi` feature, off by default.
+- `fs.btrfs` writable verbs and `fsck.btrfs` open a target by its exact path
+  bytes.
+
+### v0.12.0 — 2026-12-16
+
+- Releases carry a linux-arm64 tarball.
+- A nodatacow file can be given new data, and `fs.btrfs write --atomic`
+  replaces one.
+- A log written by a kernel before 5.17 is replayed.
+- `Filesystem::rebuild_missing_device` rebuilds a missing pool member onto a
+  blank device.
+
 ### v0.11.0 — 2026-12-13
 
 - `fs.btrfs` supports verified file transfers and recursive import and
@@ -444,15 +461,6 @@ The latest releases; every release, with the reasoning behind each change, is in
 - A new tree block is never placed on a superblock copy.
 - A commit fills its backup-root slot.
 - An in-place write no longer overwrites data a snapshot still reads.
-
-### v0.6.2 — 2026-09-06
-
-- - A tree walk visits each block once. Without a visited set, a chunk
-
-### v0.6.1 — 2026-09-04
-
-- "Find a tree's root" means one thing.
-- One definition of the endian readers.
 
 ## License
 
