@@ -152,9 +152,6 @@ env:
   # before once the window is spent, so a runner that is genuinely too small
   # still fails; it just fails five minutes later, saying so.
   FLTH_HOST_MEMORY_WAIT_SECONDS: "300"
-  # ci-ok-gate only picks ci-ok's runner and carries `if: always()` like ci-ok;
-  # it is not a job whose result the aggregate judges.
-  CI_GATE_NON_GATING: ci-ok-gate
 
 jobs:
   # Does this run do the work? tests/ci_profile.rs runs this decide step for
@@ -1712,22 +1709,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/report-peak-memory.sh
 
-  ci-ok-gate:
-    if: (needs.run-pipeline.outputs.run == 'true') && always()
-    needs: [run-pipeline, changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, cli-gate, cli, semver-gate, semver, are-dependency-updated, are-dependency-updated-gate, cli-windows-x86_64-gate, cli-windows-x86_64, cli-windows-arm64-gate, cli-windows-arm64]
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick linux-x64
-
   ci-ok:
     if: always()
     name: ci-ok
-    needs: [run-pipeline, changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, guest-smoke-gate, guest-smoke, cli-gate, cli, semver-gate, semver, ci-ok-gate, are-dependency-updated, are-dependency-updated-gate, cli-windows-x86_64-gate, cli-windows-x86_64, cli-windows-arm64-gate, cli-windows-arm64]
-    runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
+    needs: [run-pipeline, changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, guest-smoke-gate, guest-smoke, cli-gate, cli, semver-gate, semver, are-dependency-updated, are-dependency-updated-gate, cli-windows-x86_64-gate, cli-windows-x86_64, cli-windows-arm64-gate, cli-windows-arm64]
+    # A HOSTED RUNNER, NAMED HERE, not the runner gate's answer (#996).
+    # always() carries this job through a cancel, so while it waits for a
+    # runner the superseded run holds the concurrency group and the newer
+    # push's run stays pending. Behind the test jobs in the self-hosted queue
+    # that wait reached two hours.
+    # tests/scripts/superseded-ci-ok-does-not-queue.sh holds it here.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
