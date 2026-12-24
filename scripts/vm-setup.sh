@@ -46,11 +46,35 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
+# HOW LONG EACH PART TOOK, one line a part (#994): this script has taken from
+# under one minute to over fourteen, and nothing in its log said where.
+# `part NAME` ends the part before it and starts NAME. A part that fails is
+# named by the EXIT trap, which leaves the exit status as it was.
+part_name=""
+part_began=0
+part() {
+    if [ -n "$part_name" ]; then
+        echo "vm-setup: $part_name: $((SECONDS - part_began)) s"
+    fi
+    part_name="$1"
+    part_began=$SECONDS
+}
+part_failed() {
+    local status=$?
+    if [ "$status" -ne 0 ] && [ -n "$part_name" ]; then
+        echo "vm-setup: $part_name: $((SECONDS - part_began)) s, failed (exit $status)" >&2
+    fi
+}
+trap part_failed EXIT
+
+part "apt-get update"
 apt-get update -qq
+part "package install"
 apt-get install -y -qq \
     btrfs-progs attr acl e2fsprogs python3 util-linux fsverity \
     curl gcc libc6-dev pkg-config >/dev/null
 
+part "kernel modules"
 modprobe loop
 modprobe btrfs
 # Not fatal on their own: the fixture that needs one fails by name when
@@ -60,6 +84,7 @@ for module in xxhash_generic sha256_generic blake2b_generic; do
     modprobe "$module" || echo "vm-setup: note: $module unavailable"
 done
 
+part "btrfs-progs version"
 # sed, not head: head exits after one line, the tool gets SIGPIPE writing
 # its second, and pipefail turns that into a failed setup.
 btrfs --version 2>&1 | sed -n 1p
@@ -76,6 +101,7 @@ if [ -z "$version" ] ||
     exit 1
 fi
 
+part "static btrfs-progs"
 # A SECOND, NEWER BTRFS-PROGS, FOR THE FEATURES DEBIAN'S CANNOT MAKE.
 # Debian 12's mkfs.btrfs 6.2 answers `-O block-group-tree` and `-O squota`
 # with "unrecognized filesystem feature" (CI runs 37609259686 and
@@ -117,4 +143,5 @@ for tool in btrfs mkfs.btrfs btrfstune; do
 done
 "$static_progs_dir/mkfs.btrfs" --version 2>&1 | sed -n 1p
 
+part ""
 echo "vm-setup: btrfs-progs and the oracle tools are installed in the guest"
