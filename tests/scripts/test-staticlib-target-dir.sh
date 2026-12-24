@@ -137,7 +137,33 @@ printf '[build]\ntarget-dir = "config-target"\n' > "$crate/.cargo/config.toml"
 plant_decoy
 build_and_compare "build.target-dir in .cargo/config.toml" "$crate/config-target"
 
-# 6. THE CONTROL. With the copy put back to the fixed path, the task still
+# refused_and_not_shipped LABEL WHAT-THE-LOG-MUST-SAY
+#
+# An archive the C ABI symbol check did not pass must not ship (#1003). The
+# text is required so that a task failing for some other reason, before it
+# reaches the check, does not count as the refusal.
+refused_and_not_shipped() {
+    local label="$1" reason="$2" output status=0
+    echo "== $label" >> "$log"
+    output="$(cd "$sandbox" && chore -C "$crate" staticlib "TRIPLE=$triple" 2>&1)" || status=$?
+    printf '%s\n' "$output" >> "$log"
+    [ -f "$crate/target/$triple/release/lib$LIB.a" ] || fail "$label: cargo built no archive, so there was nothing to refuse"
+    grep -qF "$reason" <<<"$output" || fail "$label: the log does not say '$reason'; see $log"
+    [ "$status" -ne 0 ] || fail "$label: chore staticlib succeeded"
+    [ ! -e "$crate/dist/lib$LIB.a" ] || fail "$label: chore staticlib shipped dist/lib$LIB.a"
+}
+
+# 6. The header declares a function the archive lacks: the check refuses it.
+fresh_crate undefined-symbol
+printf 'uint32_t fs_btrfs_not_in_the_archive(void);\n' >> "$crate/include/$LIB.h"
+refused_and_not_shipped "a declared function the archive lacks" "fs_btrfs_not_in_the_archive"
+
+# 7. The check cannot run at all, which is not a pass either.
+fresh_crate no-check
+rm "$sandbox/no-check/rust-fs-core/scripts/check-c-abi-symbols.sh"
+refused_and_not_shipped "no symbol check to run" "check-c-abi-symbols.sh: No such file or directory"
+
+# 8. THE CONTROL. With the copy put back to the fixed path, the task still
 #    succeeds and ships the old archive; the comparison used above must differ.
 fresh_crate control
 plant_decoy
