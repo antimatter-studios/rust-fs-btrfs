@@ -33,6 +33,22 @@ else
     echo "ok an unpack bigger than the volume fails, naming the disk"
 fi
 
+# The same refusal on a volume with 5 TiB free, whatever this machine has
+# (#998): a `df` first on PATH answers for the volume.
+big_free=$((5 * 1024 ** 4))
+mkdir -p "$work/bin"
+printf '#!/bin/sh\necho Avail\necho %s\n' "$big_free" > "$work/bin/df"
+chmod +x "$work/bin/df"
+large_archive="$work/big.tar.gz"
+
+if out="$(PATH="$work/bin:$PATH" bash "$FIT" "$large_archive" "$work/out" 2>&1)"; then
+    echo "not ok with 5 TiB free, the oversized unpack was let through: $out"; fail=1
+elif ! grep -q '::error title=disk::' <<<"$out"; then
+    echo "not ok with 5 TiB free, the refusal does not name the disk: $out"; fail=1
+else
+    echo "ok with 5 TiB free, an unpack bigger than the volume fails, naming the disk"
+fi
+
 if out="$(bash "$FIT" "$work/small.tar.gz" "$work/out" 2>&1)"; then
     echo "ok an unpack that fits passes"
 else
