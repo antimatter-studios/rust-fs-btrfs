@@ -24,6 +24,9 @@ case "$1" in
     install) exit "${SETUP_INSTALL_STATUS:-0}" ;;
 esac
 STUB
+stub eatmydata <<'STUB'
+exec "$@"
+STUB
 stub modprobe <<'STUB'
 exit 0
 STUB

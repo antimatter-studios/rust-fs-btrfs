@@ -70,9 +70,17 @@ trap part_failed EXIT
 part "apt-get update"
 apt-get update -qq
 part "package install"
-apt-get install -y -qq \
+# WITHOUT A DISK FLUSH FOR EVERY FILE (#994). dpkg flushes each file it writes,
+# about 9200 flushes for these packages, and on a busy runner's disk that wait
+# was most of the 2 to 6 minutes this part took. eatmydata drops them, and the
+# one `sync` after the install puts everything on the disk before the setup
+# goes on. A setup cut short is not trusted: the harness records a setup as
+# applied only when this script has ended well.
+apt-get install -y -qq eatmydata >/dev/null
+eatmydata apt-get install -y -qq \
     btrfs-progs attr acl e2fsprogs python3 util-linux fsverity \
     curl gcc libc6-dev pkg-config >/dev/null
+sync
 
 part "kernel modules"
 modprobe loop
