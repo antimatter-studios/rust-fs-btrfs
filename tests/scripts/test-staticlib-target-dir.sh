@@ -17,7 +17,8 @@
 # THE CRATE IS A STAND-IN of one function under the real package name, in a
 # sandbox with a stand-in ../rust-fs-core beside it. What is under test is where
 # the archive lands, which does not depend on what is in it, so this builds in
-# seconds and needs no sibling: it can run on every pull request.
+# seconds and can run on every pull request. The one thing it takes from the
+# real ../rust-fs-core is the symbol check the task runs in place (#1001).
 #
 # TRIPLE is the host's: a Linux runner cannot build for the Apple triple the
 # task names by default.
@@ -35,6 +36,8 @@ fail() { echo "FAIL  $*" >&2; fails=$((fails + 1)); }
 # task that provides it.
 command -v chore >/dev/null 2>&1 || { echo "FAIL  chore is not on PATH (the install-chore action)" >&2; exit 1; }
 command -v cargo >/dev/null 2>&1 || { echo "FAIL  cargo is not on PATH (rust-toolchain.toml names the toolchain)" >&2; exit 1; }
+CHECK="$REPO/../rust-fs-core/scripts/check-c-abi-symbols.sh"
+[ -f "$CHECK" ] || { echo "FAIL  no $CHECK (run 'chore siblings')" >&2; exit 1; }
 triple="$(rustc -vV | sed -n 's/^host: //p')"
 [ -n "$triple" ] || { echo "FAIL  rustc -vV names no host triple" >&2; exit 1; }
 
@@ -54,11 +57,11 @@ export CARGO_HOME="$sandbox/cargo-home"
 crate=""
 fresh_crate() {
     crate="$sandbox/$1/rust-fs-btrfs"
-    mkdir -p "$crate/src" "$crate/include" "$crate/scripts" "$sandbox/$1/rust-fs-core/include"
+    mkdir -p "$crate/src" "$crate/include" "$sandbox/$1/rust-fs-core/include" "$sandbox/$1/rust-fs-core/scripts"
     cp "$REPO/chores.yml" "$REPO/rust-toolchain.toml" "$crate/"
     # The task checks the built archive defines what both headers declare
     # (#981), so the stand-in's headers declare exactly what its lib.rs defines.
-    cp "$REPO/scripts/check-c-abi-symbols.sh" "$crate/scripts/"
+    cp "$CHECK" "$sandbox/$1/rust-fs-core/scripts/"
     printf '#include <stdint.h>\nuint32_t fs_btrfs_target_dir_probe(void);\n' > "$crate/include/$LIB.h"
     printf '#include <stdint.h>\nuint32_t fs_core_target_dir_probe(void);\n' > "$sandbox/$1/rust-fs-core/include/fs_core.h"
     # [workspace] stops cargo walking up into this repository's own manifest.

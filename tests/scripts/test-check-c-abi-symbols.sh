@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# scripts/check-c-abi-symbols.sh passes an archive defining every declared
-# function, and fails one missing a function, an empty header and a missing
-# archive (#981). A gate that cannot fail is no gate.
+# rust-fs-core's scripts/check-c-abi-symbols.sh, which `chore staticlib` runs in
+# place, passes an archive defining every declared function, and fails one
+# missing a function, an empty header and a missing archive (#981). A gate that
+# cannot fail is no gate.
 #
 #   bash tests/scripts/test-check-c-abi-symbols.sh
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CHECK="$REPO/scripts/check-c-abi-symbols.sh"
+CHECK="$REPO/../rust-fs-core/scripts/check-c-abi-symbols.sh"
 SELF="$(basename "${BASH_SOURCE[0]}")"
 
 fails=0
 ok()   { echo "ok    $*"; }
 fail() { echo "FAIL  $*" >&2; fails=$((fails + 1)); }
 
+[ -f "$CHECK" ] || { echo "FAIL  $SELF needs $CHECK (run 'chore siblings')" >&2; exit 1; }
 command -v cc >/dev/null || { echo "FAIL  $SELF needs cc (a C compiler) to build its stand-in archive" >&2; exit 1; }
 command -v ar >/dev/null || { echo "FAIL  $SELF needs ar to build its stand-in archive" >&2; exit 1; }
 
