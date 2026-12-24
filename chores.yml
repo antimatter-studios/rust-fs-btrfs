@@ -1139,7 +1139,10 @@ tasks:
       # config file. `cargo metadata` gives an absolute path for all of them.
       # A path it cannot give leaves the cp failing rather than guessing.
       # tests/scripts/test-staticlib-target-dir.sh holds this (#819).
+      # `set -eu`, or the block's status is the cp's alone, and an archive the
+      # symbol check refused ships anyway (#1003).
       - |
+        set -eu
         target_dir="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
         # The C ABI is in the library that was BUILT, not only in the header:
         # a build without `--features ffi` has no C entry points at all (#981).
