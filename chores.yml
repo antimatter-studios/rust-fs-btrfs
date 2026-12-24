@@ -1143,7 +1143,7 @@ tasks:
         target_dir="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
         # The C ABI is in the library that was BUILT, not only in the header:
         # a build without `--features ffi` has no C entry points at all (#981).
-        bash scripts/check-c-abi-symbols.sh "$target_dir/{{.TRIPLE}}/release/lib{{.LIBNAME}}.a" include/{{.LIBNAME}}.h ../rust-fs-core/include/fs_core.h
+        bash ../rust-fs-core/scripts/check-c-abi-symbols.sh "$target_dir/{{.TRIPLE}}/release/lib{{.LIBNAME}}.a" include/{{.LIBNAME}}.h ../rust-fs-core/include/fs_core.h
         cp "$target_dir/{{.TRIPLE}}/release/lib{{.LIBNAME}}.a" "{{.OUT}}/lib{{.LIBNAME}}.a"
       - 'cp include/{{.LIBNAME}}.h "{{.OUT}}/include/{{.LIBNAME}}.h"'
       # Shipping fs_core.h is ours: the header we emit #includes it, so a
