@@ -367,7 +367,10 @@ vars:
   # so a runner with no udev daemon passes setup.
   # v0.16.0 uses verified published guest disks with QEMU. The Linux CI
   # workflows install virtiofsd from the same release.
-  LINUX_HARNESS_REF: v0.16.0
+  # v0.17.0 makes QEMU the only engine, the default when FLTH_ENGINE is
+  # unset, and moves guest provisioning scripts to guest/. The Linux CI
+  # workflows install virtiofsd from the same release.
+  LINUX_HARNESS_REF: v0.17.0
 
 # The harness's consumer tasks, as `chore vm:<task>`. OPTIONAL because the
 # harness is a sibling that `chore siblings` itself checks out: without
