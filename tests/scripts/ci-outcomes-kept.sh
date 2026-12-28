@@ -43,7 +43,7 @@ for name, job in jobs.items():
     listing += 1
     kept = False
     for s in steps:
-        if not str(s.get("uses", "")).startswith("actions/upload-artifact@"):
+        if not str(s.get("uses", "")).startswith("antimatter-studios/rust-fs-core/.github/actions/upload-artifact@"):
             continue
         cond = str(s.get("if", "")).replace("${{", "").replace("}}", "").strip()
         w = s.get("with") or {}
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: python3 scripts/test-outcomes.py list tmp/logs/unit.log tmp/logs/unit-outcomes.tsv
-      - uses: actions/upload-artifact@v4
+      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           path: tmp/logs/
@@ -90,23 +90,28 @@ $2
 EOF
 }
 write none ''
-write short '      - uses: actions/upload-artifact@v4
+write short '      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           path: tmp/logs/*-outcomes.tsv
           retention-days: 7'
-write on-success '      - uses: actions/upload-artifact@v4
+write on-success '      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           path: tmp/logs/*-outcomes.tsv
           retention-days: 90'
-write good '      - uses: actions/upload-artifact@v4
+write direct '      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          path: tmp/logs/*-outcomes.tsv
+          retention-days: 90'
+write good '      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: ${{ always() }}
         with:
           path: tmp/logs/*-outcomes.tsv
           retention-days: 90'
 
 refused=""
-for shape in none short on-success; do
+for shape in none short on-success direct; do
     check "$work/$shape.yml" >/dev/null && fail "an outcome upload that is '$shape' is refused"
     refused="$refused $shape"
 done

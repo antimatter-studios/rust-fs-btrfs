@@ -57,7 +57,7 @@ for name, job in jobs.items():
         continue
     kept = False
     for s in steps:
-        if not str(s.get("uses", "")).startswith("actions/upload-artifact@"):
+        if not str(s.get("uses", "")).startswith("antimatter-studios/rust-fs-core/.github/actions/upload-artifact@"):
             continue
         cond = str(s.get("if", "")).replace("${{", "").replace("}}", "").strip()
         path = str((s.get("with") or {}).get("path", ""))
@@ -107,24 +107,28 @@ EOF
 }
 
 write none ''
-write on-success '      - uses: actions/upload-artifact@v4
+write on-success '      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           path: tmp/logs/'
-write expression '      - uses: actions/upload-artifact@v4
+write expression '      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: ${{ success() }}
         with:
           path: tmp/logs/'
-write wrong-path '      - uses: actions/upload-artifact@v4
+write wrong-path '      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           path: fixtures.tar.gz'
-write good '      - uses: actions/upload-artifact@v4
+write direct '      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          path: tmp/logs/'
+write good '      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: ${{ always() }}
         with:
           name: logs-${{ github.job }}
           path: tmp/logs/'
 
-for shape in none on-success expression wrong-path; do
+for shape in none on-success expression wrong-path direct; do
     if check "$work/$shape.yml" >/dev/null; then
         fail "a job whose upload is '$shape' is refused"
     else
