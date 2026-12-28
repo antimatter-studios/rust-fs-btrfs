@@ -184,7 +184,7 @@ jobs:
           grep -q 'test result: ok. 1 passed' research-out/hashed-twin.log
       - name: Keep the dumps
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           name: dirtylog-research-${{ matrix.guest }}
           path: research-out/
