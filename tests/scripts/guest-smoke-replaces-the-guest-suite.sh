@@ -52,7 +52,7 @@ assert not any("test:vm" in run for run in runs("guest-smoke")), (
     "own jobs, and the smoke is the thin check that the in-guest path answers"
 )
 assert any(
-    step.get("uses", "").startswith("actions/upload-artifact@")
+    step.get("uses", "").startswith("antimatter-studios/rust-fs-core/.github/actions/upload-artifact@")
     and step.get("with", {}).get("name") in ("logs-guest-smoke", "logs-${{ github.job }}")
     and "tmp/logs" in step.get("with", {}).get("path", "")
     for step in smoke.get("steps", [])

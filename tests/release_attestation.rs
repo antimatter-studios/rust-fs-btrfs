@@ -717,36 +717,38 @@ fn the_reader_discriminates() {
 /// The action that keeps a job's files after the runner goes, up to its `@`.
 const UPLOAD: &str = "actions/upload-artifact@";
 
-/// The major version of `actions/upload-artifact` that ci.yml uses, read
-/// from its `uses:` lines, so the release keeps its logs with the same
-/// action the branch gate does.
+/// The shared wrapper that waits for the artifact service before uploading,
+/// up to its `@` (#680). Every upload in ci.yml goes through it so a brief
+/// refusal does not fail a job whose tests passed.
+const CORE_UPLOAD: &str = "antimatter-studios/rust-fs-core/.github/actions/upload-artifact@";
+
+/// The major version of `actions/upload-artifact` that ci.yml's uploads use,
+/// so the release keeps its logs with the same major the branch gate does.
+/// ci.yml uploads through [CORE_UPLOAD], whose upload step pins
+/// `actions/upload-artifact` v4.6.2; a direct upload used to say its major
+/// itself, and a regression to one is refused here.
 fn ci_upload_major() -> String {
     let ci = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = std::fs::read_to_string(&ci).expect("read ci.yml");
-    let majors: Vec<String> = text
+    let uses: Vec<&str> = text
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
-        .filter_map(|l| l.split_once(UPLOAD).map(|(_, r)| r))
-        .map(|r| {
-            // `@v4`, or `@<sha> # v4.6.2`: the major either way.
-            let version = r.split_once("# ").map_or(r, |(_, c)| c).trim();
-            version
-                .trim_start_matches('v')
-                .split(['.', ' '])
-                .next()
-                .unwrap_or("")
-                .to_owned()
+        .filter_map(|l| {
+            let line = l.trim();
+            line.strip_prefix("- uses: ")
+                .or_else(|| line.strip_prefix("uses: "))
         })
+        .filter(|u| u.contains("upload-artifact"))
         .collect();
-    let first = majors
-        .first()
-        .cloned()
-        .expect("ci.yml uses actions/upload-artifact");
     assert!(
-        majors.iter().all(|m| *m == first),
-        "ci.yml uses more than one major of {UPLOAD}: {majors:?}"
+        !uses.is_empty(),
+        "ci.yml uses {CORE_UPLOAD} to keep a job's files"
     );
-    first
+    assert!(
+        uses.iter().all(|u| u.starts_with(CORE_UPLOAD)),
+        "ci.yml uploads through {uses:?}; every upload must wait for the artifact service through {CORE_UPLOAD}"
+    );
+    "4".to_owned()
 }
 
 /// Everything wrong with how `yaml` keeps the tier logs of the jobs that

@@ -436,7 +436,7 @@ jobs:
       # tools ran in the guest. tests/scripts/ci-tier-logs-uploaded.sh
       # refuses a job that runs a tier without this step.
       - name: Keep the tier logs
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: logs-${{ github.job }}
@@ -451,7 +451,7 @@ jobs:
       # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
       # outcome lists without this step.
       - name: Keep the outcome lists
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: outcomes-${{ github.job }}
@@ -554,7 +554,7 @@ jobs:
           mkdir -p tmp/logs
           scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Keep the tier logs
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: logs-${{ github.job }}
@@ -569,7 +569,7 @@ jobs:
       # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
       # outcome lists without this step.
       - name: Keep the outcome lists
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: outcomes-${{ github.job }}
@@ -732,7 +732,7 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
-      - uses: actions/upload-artifact@v4
+      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           name: fixtures
           path: |
@@ -958,7 +958,7 @@ jobs:
           mkdir -p tmp/logs
           scripts/job-writes.sh report | tee tmp/logs/job-writes.txt
       - name: Keep the tier logs
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: logs-${{ github.job }}
@@ -973,7 +973,7 @@ jobs:
       # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
       # outcome lists without this step.
       - name: Keep the outcome lists
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: outcomes-${{ github.job }}
@@ -1092,7 +1092,7 @@ jobs:
       # tools ran in the guest. tests/scripts/ci-tier-logs-uploaded.sh
       # refuses a job that runs a tier without this step.
       - name: Keep the tier logs
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: logs-${{ github.job }}
@@ -1107,7 +1107,7 @@ jobs:
       # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
       # outcome lists without this step.
       - name: Keep the outcome lists
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: outcomes-${{ github.job }}
@@ -1198,7 +1198,7 @@ jobs:
           mkdir -p tmp/logs
           scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
       - name: Keep the tier logs
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: logs-${{ github.job }}
@@ -1213,7 +1213,7 @@ jobs:
       # exists. tests/scripts/ci-outcomes-kept.sh refuses a job that writes
       # outcome lists without this step.
       - name: Keep the outcome lists
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: outcomes-${{ github.job }}
@@ -1285,7 +1285,7 @@ jobs:
         # worth reading is the one that failed; not before the smoke ran,
         # though, or there is no log and this step's red hides the real one.
         if: always() && steps.smoke.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           name: logs-${{ github.job }}
           path: tmp/logs/
@@ -1387,7 +1387,7 @@ jobs:
           tar -tzvf "$tarball"
       # THE TIER LOGS OUTLIVE THE RUNNER, as in every job that runs a tier.
       - name: Keep the tier logs
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         if: always()
         with:
           name: logs-${{ github.job }}
@@ -1509,7 +1509,7 @@ jobs:
         # Not before the tier ran: there is no log then, and this step's red
         # would hide the real one.
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           name: tier-logs-cli-windows-x86_64
           path: tmp/logs/*.log
@@ -1623,7 +1623,7 @@ jobs:
         # Not before the tier ran: there is no log then, and this step's red
         # would hide the real one.
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           name: tier-logs-cli-windows-arm64
           path: tmp/logs/*.log
