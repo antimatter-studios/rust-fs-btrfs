@@ -277,9 +277,9 @@ On macOS `chore test` notices the host is not Linux and runs `chore test:vm`
 instead — the same sources, compiled and run inside the guest.
 
 On Linux, `chore prove` runs the CI tiers in order, continues after failures,
-and reports each task's verdict and log under `tmp/logs/`. The runner,
-`scripts/prove.sh`, is ported from rust-fs-core #524 because the pinned core
-revision does not ship it yet.
+and reports each task's verdict and log under `tmp/logs/`. The runner is
+rust-fs-core's shared `../rust-fs-core/scripts/prove.sh`, run in place; this
+repository keeps no copy of it (rust-fs-core #524).
 
 CI does not run that in-guest suite (`chore test:vm`): every test it runs
 already runs in CI's own jobs, so a second in-guest run repeated them. Its

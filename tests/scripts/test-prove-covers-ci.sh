@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Keep the Linux CI tier commands and chore prove in step.
+# Keep the Linux CI tier commands and chore prove in step: prove runs
+# rust-fs-core's shared scripts/prove.sh in place, with no copy here.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 python3 - <<'PY'
@@ -15,7 +16,7 @@ except ImportError:
 
 tasks = yaml.safe_load(Path("chores.yml").read_text())["tasks"]
 jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
-runner = "bash scripts/prove.sh "
+runner = "bash ../rust-fs-core/scripts/prove.sh "
 chore = re.compile(r'(?:^|[;&|]\s*|\s)(?:[~./\w-]*/)?chore[ \t]+([\w:-]+)')
 nested_chore = re.compile(r'"\{\{\.CHORE_EXE\}\}"[ \t]+([\w:-]+)')
 raw_tier = re.compile(
@@ -40,6 +41,8 @@ calls = [cmd for cmd in tasks.get("prove", {}).get("cmds", [])
          if isinstance(cmd, str) and cmd.startswith(runner)]
 if len(calls) != 1:
     sys.exit("prove must call the shared runner once")
+if Path("scripts/prove.sh").exists():
+    sys.exit("scripts/prove.sh is rust-fs-core's; run it in place and remove the in-repo copy")
 
 args = iter(shlex.split(calls[0][len(runner):]))
 excluded, listed = set(), set()
