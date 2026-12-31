@@ -26,4 +26,4 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           wait-seconds: 120
-          # the live refusal check runs after the job-started hook has set the cache address.
+          # the live refusal check keeps the cache address from the job-started hook, then drops the service during the upload.
