@@ -87,9 +87,14 @@ for name, job in jobs.items():
     needs = needs_of(job)
     condition = str(job.get("if", ""))
     if name == "ci-ok":
-        assert condition.strip() == "always()", (
-            f"jobs.ci-ok must carry if: always(), not {condition!r}: a draft's required "
-            "check must be red, never skipped"
+        superseded = ("!(cancelled() && github.event_name == 'pull_request' && "
+                      "!startsWith(github.event.pull_request.title, 'red:'))")
+        normalized = condition.strip()
+        if normalized.startswith("${{") and normalized.endswith("}}"):
+            normalized = normalized[3:-2].strip()
+        assert normalized in ("always()", superseded), (
+            f"jobs.ci-ok must carry if: always() or, exactly, if: ${{{{ {superseded} }}}}, "
+            f"not {condition!r}: a draft's required check must be red, never skipped"
         )
         assert RUN_PIPELINE in needs, f"jobs.ci-ok must need {RUN_PIPELINE}"
         aggregate_text = json.dumps(job)

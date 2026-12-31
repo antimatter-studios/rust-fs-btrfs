@@ -559,9 +559,10 @@ fn runs_of_the_chore_task(script: &str, task: &str) -> Vec<String> {
 /// can be split out; a guard that tries to interpret conditions is a
 /// guard with a new defeat every time GitHub adds syntax.
 ///
-/// `ci-ok` carries `if: always()` and is therefore not counted. That
-/// costs nothing and is right: it aggregates the other jobs' results
-/// and runs no test. The jobs that run tests carry no condition at all.
+/// `ci-ok` carries `if: always()` or the superseded-run condition and is
+/// therefore not counted. That costs nothing and is right: it aggregates the
+/// other jobs' results and runs no test. The jobs that run tests carry no
+/// condition at all.
 ///
 /// # Why this is parsed and no longer scanned
 ///
@@ -796,7 +797,8 @@ const NON_GATING_KEYS: [&str; 2] = ["if", "continue-on-error"];
 /// carries: a ready pull request, push, merge queue run or dispatch runs the
 /// pipeline. It decides whether the run does the work, not whether the
 /// result is read: a skipped `run-pipeline` job stops its dependants, and
-/// `ci-ok` still runs with `if: always()` and fails.
+/// `ci-ok` still runs (with `if: always()` or the superseded-run condition)
+/// and fails.
 const PIPELINE_RUN: &str = "needs.run-pipeline.outputs.run == 'true'";
 
 /// `condition` with the run-pipeline gate in front taken off. Every job in
@@ -3370,6 +3372,11 @@ fn decide(script: &str, event: &str, draft: &str, labelled: &str) -> String {
 const RUN_PIPELINE: &str = "run-pipeline";
 const RUN: &str = "needs.run-pipeline.outputs.run == 'true'";
 const PIPELINE_LABEL: &str = "run-pipeline:true";
+/// The owner-approved (2026-12-31, #1007/#996) superseded-run condition that
+/// rust-fs-core ci-gate accepts beside `always()` (core#447). It is false only
+/// in a cancelled ordinary pull request run, so `ci-ok` concludes cancelled
+/// without waiting for a runner; every other run still reports and fails.
+const SUPERSEDED_CI_OK: &str = "!(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:'))";
 const PR_TYPES: &[&str] = &[
     "opened",
     "synchronize",
@@ -3476,9 +3483,16 @@ fn run_pipeline_failures(path: &Path, document: &Yaml) -> Vec<String> {
                      the pipeline, so a draft's ci-ok is red, never skipped"
                 ));
             }
-            if condition.trim() != "always()" {
+            let raw = condition.trim();
+            let normalized = raw
+                .strip_prefix("${{")
+                .and_then(|c| c.strip_suffix("}}"))
+                .map(str::trim)
+                .unwrap_or(raw);
+            if normalized != "always()" && normalized != SUPERSEDED_CI_OK {
                 failures.push(format!(
-                    "{name}: jobs.ci-ok must carry `if: always()`, so a draft's required check \
+                    "{name}: jobs.ci-ok must carry `if: always()` or, exactly, \
+                     `if: ${{{{ {SUPERSEDED_CI_OK} }}}}`, so a draft's required check \
                      is red, never skipped"
                 ));
             }
@@ -3555,6 +3569,20 @@ jobs:
         run_pipeline_failures(Path::new("w.yml"), &docs[0])
     };
     assert!(check(good).is_empty(), "{:?}", check(good));
+    // The owner-approved superseded-run condition is accepted, exactly.
+    let superseded = good.replace(
+        "    if: always()\n",
+        &format!("    if: ${{{{ {SUPERSEDED_CI_OK} }}}}\n"),
+    );
+    assert!(check(&superseded).is_empty(), "{:?}", check(&superseded));
+    // Dropping the red: exception or respelling the condition is refused.
+    let no_red = superseded.replace(
+        "!startsWith(github.event.pull_request.title, 'red:')",
+        "true",
+    );
+    assert!(!check(&no_red).is_empty());
+    let respelled = superseded.replace("cancelled()", "failure()");
+    assert!(!check(&respelled).is_empty());
     // The old draft switch: ci-ok skipped on a draft.
     let skipped = good.replace(
         "    if: always()\n",

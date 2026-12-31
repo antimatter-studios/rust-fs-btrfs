@@ -81,6 +81,7 @@ def evaluate(expr, ctx):
     return eval(py.strip(), {"__builtins__": {}, "_sw": starts_with, "_fmt": fill, "_g": lambda p: lookup(ctx, p),
                              "_n": lambda p: lookup(ctx.get("needs"), p), "needs": ctx.get("needs"),
                              "contains": contains, "always": lambda: True,
+                             "cancelled": lambda: bool(ctx.get("cancelled", False)),
                              "toJSON": lambda v: json.dumps(v)})
 
 def text(value):
@@ -100,7 +101,8 @@ run_ids = iter(range(1000, 10**6))
 
 def event(event_name, title=None, head="a" * 40, draft=False, labels=()):
     ctx = {"workflow": "CI", "event_name": event_name, "sha": head[::-1],
-           "run_id": next(run_ids), "ref": "refs/heads/main", "ref_name": "main", "head_ref": "", "event": {}}
+           "run_id": next(run_ids), "ref": "refs/heads/main", "ref_name": "main", "head_ref": "", "event": {},
+           "cancelled": False}
     if title is not None:
         ctx.update(ref="refs/pull/7/merge", ref_name="7/merge", head_ref="fix/run-end-bound")
         ctx["event"] = {"pull_request": {"number": 7, "title": title, "head": {"sha": head},

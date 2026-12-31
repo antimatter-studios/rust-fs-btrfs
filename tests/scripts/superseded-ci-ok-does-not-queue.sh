@@ -2,18 +2,21 @@
 # A superseded run's ci-ok does not wait behind the test jobs for a runner.
 #
 # A push to a pull request cancels the run before it, and GitHub starts the new
-# run only when the old one has ended. A job whose condition calls always()
-# goes on through that cancel, so while it waits for a runner the old run holds
-# the concurrency group and the new run stays pending with no jobs (#996).
-# ci-ok must keep always(): a skipped required check reads as passing. What it
-# need not do is wait in the self-hosted queue the test jobs fill: there it
-# waited up to two hours, where run-pipeline, on a GitHub-hosted runner, waited
-# seconds.
+# run only when the old one has ended. A job that outlives a cancel goes on
+# through it, so while it waits for a runner the old run holds the concurrency
+# group and the new run stays pending with no jobs (#996).
+# ci-ok still reports whenever the run was not itself cancelled: a skipped
+# required check reads as passing. Its owner-approved superseded-run condition
+# (core#447, 2026-12-31) ends a cancelled ordinary pull request's ci-ok without
+# a runner; tests/scripts/superseded-ci-ok-cancels.sh holds that condition.
+# What the remaining reporting jobs need not do is wait in the self-hosted
+# queue the test jobs fill: there it waited up to two hours, where
+# run-pipeline, on a GitHub-hosted runner, waited seconds.
 #
 # So every job that outlives a cancel names a GitHub-hosted runner itself: not
 # a self-hosted label, and not an expression, whose answer can be one. This
 # does not judge the condition; ci-depth.sh and tests/ci_profile.rs hold ci-ok
-# to always().
+# to always() or the exact superseded-run condition.
 #
 #   bash tests/scripts/superseded-ci-ok-does-not-queue.sh
 set -uo pipefail
