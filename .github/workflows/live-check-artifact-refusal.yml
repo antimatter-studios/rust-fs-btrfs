@@ -13,6 +13,7 @@ jobs:
     runs-on: homelab-linux-x64
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - name: A passing test step
         run: |
           echo "tests passed"
