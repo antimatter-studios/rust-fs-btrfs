@@ -1710,14 +1710,25 @@ jobs:
         run: bash scripts/report-peak-memory.sh
 
   ci-ok:
-    if: always()
+    # THE OWNER-APPROVED SUPERSEDED-RUN CONDITION (2026-12-31, #1007/#996),
+    # the one other condition rust-fs-core ci-gate accepts (core#447). It is
+    # false only when a run was cancelled, on an ordinary pull request (not a
+    # title starting "red:"). GitHub then concludes ci-ok cancelled, never
+    # passing, without taking a runner, so a superseded run frees the
+    # concurrency group at once instead of holding it while a queued ci-ok
+    # waits. Every other run -- draft, ready, red:, push, merge_group or
+    # dispatch, cancelled or not -- still reports, and the verdict step still
+    # fails ci-ok when a needed job failed, was skipped or was cancelled, or
+    # when the pipeline did not run.
+    # tests/scripts/superseded-ci-ok-cancels.sh holds it; ci-depth.sh and
+    # tests/ci_profile.rs accept it too.
+    if: ${{ !(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:')) }}
     name: ci-ok
     needs: [run-pipeline, changes-gate, changes, unit-gate, unit, hole-prealloc-gate, hole-prealloc, fixtures-gate, fixtures, test-gate, test, test-arm64-gate, test-arm64, test-kernel-new-gate, test-kernel-new, guest-smoke-gate, guest-smoke, cli-gate, cli, semver-gate, semver, are-dependency-updated, are-dependency-updated-gate, cli-windows-x86_64-gate, cli-windows-x86_64, cli-windows-arm64-gate, cli-windows-arm64]
     # A HOSTED RUNNER, NAMED HERE, not the runner gate's answer (#996).
-    # always() carries this job through a cancel, so while it waits for a
-    # runner the superseded run holds the concurrency group and the newer
-    # push's run stays pending. Behind the test jobs in the self-hosted queue
-    # that wait reached two hours.
+    # The superseded-run condition ends a cancelled ordinary pull request's
+    # ci-ok without a runner; a hosted runner keeps any run that does report
+    # off the self-hosted queue the test jobs fill.
     # tests/scripts/superseded-ci-ok-does-not-queue.sh holds it here.
     runs-on: ubuntu-latest
     steps:
