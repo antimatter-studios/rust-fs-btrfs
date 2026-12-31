@@ -396,9 +396,16 @@ tasks:
   prove:
     desc: Run the Linux CI tiers in order and report every result with its log
     # tests/scripts/test-prove-covers-ci.sh checks the list against ci.yml.
+    # The runner is rust-fs-core's shared script (prove API 1), run in place:
+    # this repository keeps no copy of prove.sh.
     cmds:
+      - |
+        if [ "$(bash ../rust-fs-core/scripts/prove.sh --version 2>/dev/null)" != "rust-fs-core-prove 1" ]; then
+          echo "prove needs rust-fs-core's shared scripts/prove.sh (prove API 1). Run chore siblings." >&2
+          exit 1
+        fi
       - >-
-        bash scripts/prove.sh
+        bash ../rust-fs-core/scripts/prove.sh
         --not-covered "*-gate: GitHub runner selection"
         --not-covered "changes: GitHub event classification"
         --not-covered "ci-ok: GitHub job aggregation"

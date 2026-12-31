@@ -323,9 +323,10 @@ chore guest-smoke  # the guest boots and this repo's guest tooling answers (CI's
 ```
 
 `chore prove` runs every task the Linux CI jobs run, one after another, and ends
-with a verdict naming each task and its log. Its runner `scripts/prove.sh` is ported
-from rust-fs-core #524 (the pinned core lacks it), and
-`tests/scripts/test-prove-covers-ci.sh` fails when a Linux CI command has no task in it.
+with a verdict naming each task and its log. Its runner is rust-fs-core's shared
+`../rust-fs-core/scripts/prove.sh`, run in place (prove API 1, rust-fs-core #524);
+this repository keeps no copy of it, and `tests/scripts/test-prove-covers-ci.sh`
+fails when a Linux CI command has no task in it or a copy reappears.
 
 CI runs `unit`, `fixtures`, `test`, `test-arm64`, `test-kernel-new`,
 `guest-smoke`, `cli`, aggregated by `ci-ok`. CI does **not** run
