@@ -26,4 +26,4 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           wait-seconds: 120
-          # second attempt: the live check requires a refused artifact service to wait and still upload.
+          # the live refusal check runs after the job-started hook has set the cache address.
