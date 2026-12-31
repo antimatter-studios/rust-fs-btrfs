@@ -10,8 +10,9 @@
 //! Nothing here writes. The source is a [`BlockRead`], and the mount the
 //! file layer reads through is the crate's read-only mount.
 //!
-//! One source per volume: a multi-device pool's stripes on another device
-//! are named, never read (rust-fs-core#460).
+//! A multi-device pool is joined into one source: [`BtrfsVolume::open_with_devices`]
+//! joins the device table through rust-fs-core's `JoinedSource`, and
+//! `PrimitiveAPI::devices` reports the `DeviceMap` (rust-fs-core#460).
 
 use crate::btree::{Header, Item, LEAF_DATA_OFFSET};
 use crate::compression::{decompress, Compression, ShortDecode, MAX_UNCOMPRESSED};
@@ -20,7 +21,7 @@ use crate::inode::{Inode, INODE_ITEM_KEY, INODE_REF_KEY};
 use crate::salvage::{
     self as native, best_copy, build_chunk_map, read_root_items, root_tree_candidates,
     scan_tree_blocks, superblock_copies, walk_tree, BlockFault, CopyVerdict, DamagedBlock,
-    ExtentType, FileExtentItem, Layout, RootPointer, SalvagedBlock,
+    ExtentType, FileExtentItem, Layout, LayoutDevices, RootPointer, SalvagedBlock,
 };
 use crate::subvol::EMPTY_SUBVOL_DIR_OBJECTID;
 use crate::superblock::{
@@ -28,11 +29,11 @@ use crate::superblock::{
 };
 use fs_core::layers::{
     check_bounds, ApiError, Candidate, CandidateKind, CandidateState, Capabilities, Damage,
-    DamageKind, DamageReport, DirEntry, Encoding, Extent, ExtentWalk, Feature, FileAPI, Geometry,
-    Integrity, Metadata, NodeKind, OpenVolume, Parent, ParentClaim, PrimitiveAPI, Probe,
-    Recognition, SalvageAdapter, SalvageError, ScanReport, Severity, Sink, Structure,
-    StructureRole, SuperblockCopy, Timestamp, Tree, TreeNode, VolumeAPI, VolumeHealth,
-    VolumeSupport, WalkEnd, WalkExtent,
+    DamageKind, DamageReport, Device, DeviceMap, DeviceSpan, DirEntry, Encoding, Extent,
+    ExtentWalk, Feature, FileAPI, Geometry, Integrity, JoinedSource, Metadata, NodeKind,
+    OpenVolume, Parent, ParentClaim, PrimitiveAPI, Probe, Recognition, SalvageAdapter,
+    SalvageError, ScanReport, Severity, Sink, Structure, StructureRole, SuperblockCopy, Timestamp,
+    Tree, TreeNode, VolumeAPI, VolumeHealth, VolumeSupport, WalkEnd, WalkExtent,
 };
 use fs_core::BlockRead;
 use serde::{Deserialize, Serialize};
@@ -251,6 +252,8 @@ pub struct BtrfsNode {
 /// A Btrfs volume, through the three layers.
 pub struct BtrfsVolume<S> {
     source: Arc<S>,
+    /// The devices behind `source`, in the order their bytes appear in it.
+    devices: DeviceMap,
     copies: Vec<native::SuperblockCopy>,
     /// The copy the geometry came from.
     chosen: usize,
@@ -267,6 +270,23 @@ pub struct BtrfsVolume<S> {
 
 impl<S: BlockRead + 'static> BtrfsVolume<S> {
     fn build(source: S, mount_required: bool) -> Result<Self, LayerError> {
+        let size = source.size_bytes();
+        Self::build_with(
+            source,
+            mount_required,
+            DeviceMap::single("primary", size),
+            None,
+            None,
+        )
+    }
+
+    fn build_with(
+        source: S,
+        mount_required: bool,
+        devices: DeviceMap,
+        layout_devices: Option<LayoutDevices>,
+        mounted: Option<Result<Filesystem, crate::Error>>,
+    ) -> Result<Self, LayerError> {
         let source = Arc::new(source);
         let copies = superblock_copies(&*source);
         let chosen = best_copy(&copies)
@@ -275,22 +295,27 @@ impl<S: BlockRead + 'static> BtrfsVolume<S> {
         let sb = chosen.superblock.clone().ok_or(LayerError::NoGeometry)?;
         let chosen = chosen.mirror;
         let device: Arc<dyn BlockRead> = source.clone();
-        let mounted = Filesystem::open_read_only(Arc::clone(&device), DEFAULT_CACHE_BLOCKS);
+        let mounted = mounted.unwrap_or_else(|| {
+            Filesystem::open_read_only(Arc::clone(&device), DEFAULT_CACHE_BLOCKS)
+        });
         let (fs, refusal) = match mounted {
             Ok(fs) => (Some(fs), None),
             Err(error) if mount_required => return Err(error.into()),
             // A volume whose log was never replayed still has committed
             // trees to browse: the kernel's `ro,nologreplay`. The health
             // verdict says the log is there.
-            Err(crate::Error::DirtyLog) => match Filesystem::open_ignoring_log(device) {
-                Ok(fs) => (Some(fs), None),
-                Err(error) => (None, Some(error.to_string())),
-            },
+            Err(crate::Error::DirtyLog) if devices.devices.len() == 1 => {
+                match Filesystem::open_ignoring_log(device) {
+                    Ok(fs) => (Some(fs), None),
+                    Err(error) => (None, Some(error.to_string())),
+                }
+            }
             Err(error) => (None, Some(error.to_string())),
         };
-        let adapter = BtrfsAdapter::for_source(&*source);
+        let adapter = BtrfsAdapter::for_source_with_devices(&*source, layout_devices);
         Ok(Self {
             source,
+            devices,
             copies,
             chosen,
             sb,
@@ -299,6 +324,74 @@ impl<S: BlockRead + 'static> BtrfsVolume<S> {
             refusal,
             adapter,
         })
+    }
+
+    /// Open a multi-device volume: the primary source plus the other
+    /// devices, each identified by the `devid` its own superblock carries.
+    /// The devices are joined into one source (`JoinedSource`), primary
+    /// first, extras in `devid` order, each at the size its device item
+    /// declares; the map is reported through `PrimitiveAPI::devices`.
+    pub fn open_with_devices(
+        primary: S,
+        extras: Vec<S>,
+    ) -> Result<BtrfsVolume<JoinedSource<Arc<dyn BlockRead>>>, LayerError> {
+        let primary: Arc<dyn BlockRead> = Arc::new(primary);
+        let (primary_sb, _) = crate::superblock::read_superblock(&*primary)?;
+        let primary_devid = primary_sb.dev_item.devid;
+        let declared = |sb: &Superblock, source: &Arc<dyn BlockRead>| {
+            if sb.dev_item.total_bytes == 0 {
+                source.size_bytes()
+            } else {
+                sb.dev_item.total_bytes
+            }
+        };
+        let primary_len = declared(&primary_sb, &primary);
+        let mut extras_by_id = Vec::new();
+        for extra in extras {
+            let extra: Arc<dyn BlockRead> = Arc::new(extra);
+            let (sb, _) = crate::superblock::read_superblock(&*extra)?;
+            if sb.fsid != primary_sb.fsid {
+                return Err(crate::Error::UnsupportedFeature(
+                    "these devices belong to different filesystems".into(),
+                )
+                .into());
+            }
+            let id = sb.dev_item.devid;
+            if id == primary_devid || extras_by_id.iter().any(|(seen, _, _)| *seen == id) {
+                return Err(crate::Error::UnsupportedFeature(format!(
+                    "two devices both claim to be device {id}"
+                ))
+                .into());
+            }
+            let len = declared(&sb, &extra);
+            extras_by_id.push((id, len, extra));
+        }
+        extras_by_id.sort_by_key(|(id, _, _)| *id);
+        let mut members: Vec<Arc<dyn BlockRead>> = vec![Arc::clone(&primary)];
+        let mut devices = Vec::with_capacity(1 + extras_by_id.len());
+        devices.push(Device::declared(
+            format!("devid {primary_devid}"),
+            primary_len,
+            Arc::clone(&primary),
+        ));
+        let mut by_devid = BTreeMap::new();
+        by_devid.insert(primary_devid, 0u32);
+        for (index, (id, len, extra)) in extras_by_id.into_iter().enumerate() {
+            members.push(Arc::clone(&extra));
+            devices.push(Device::declared(format!("devid {id}"), len, extra));
+            by_devid.insert(id, (index + 1) as u32);
+        }
+        let joined = JoinedSource::new(devices)?;
+        let map = joined.map().clone();
+        let layout_devices = LayoutDevices::new(map.clone(), by_devid);
+        let mounted = Filesystem::mount_pool(members);
+        BtrfsVolume::<JoinedSource<Arc<dyn BlockRead>>>::build_with(
+            joined,
+            true,
+            map,
+            Some(layout_devices),
+            Some(mounted),
+        )
     }
 
     /// Which superblock copy the geometry came from: 0 for the primary.
@@ -363,7 +456,11 @@ impl<S: BlockRead + 'static> VolumeAPI for BtrfsVolume<S> {
     }
 
     fn size_bytes(&self) -> u64 {
-        let declared = self.sb.dev_item.total_bytes;
+        let declared = if self.devices.devices.len() > 1 {
+            self.sb.total_bytes
+        } else {
+            self.sb.dev_item.total_bytes
+        };
         let size = self.source.size_bytes();
         if declared == 0 {
             size
@@ -380,7 +477,11 @@ impl<S: BlockRead + 'static> VolumeAPI for BtrfsVolume<S> {
 
     fn geometry(&self) -> Result<Geometry, LayerError> {
         let sector = u64::from(self.sb.sectorsize);
-        let declared = self.sb.dev_item.total_bytes;
+        let declared = if self.devices.devices.len() > 1 {
+            self.sb.total_bytes
+        } else {
+            self.sb.dev_item.total_bytes
+        };
         Ok(Geometry {
             sector_size: self.sb.sectorsize,
             allocation_unit: sector,
@@ -490,6 +591,10 @@ impl<S: BlockRead + 'static> PrimitiveAPI for BtrfsVolume<S> {
 
     fn source(&self) -> &dyn BlockRead {
         &*self.source
+    }
+
+    fn devices(&self) -> DeviceMap {
+        self.devices.clone()
     }
 
     fn adapter(&self) -> Result<BtrfsAdapter, SalvageError> {
@@ -732,6 +837,66 @@ pub struct BtrfsAdapter {
     orphan_copies: Vec<native::SuperblockCopy>,
 }
 
+/// The joined device spans a multi-device source holds when its devices
+/// appear in Btrfs `devid` order: read the device items from the chunk
+/// tree, and accept only when their declared lengths sum to the source.
+fn infer_layout_devices(
+    source: &dyn BlockRead,
+    sb: &Superblock,
+    chunks: &crate::chunk::ChunkMap,
+) -> Option<LayoutDevices> {
+    if sb.num_devices <= 1 {
+        return None;
+    }
+    let probe = Layout::new(sb, chunks.clone());
+    let mut entries: Vec<(u64, u64)> = Vec::new();
+    walk_tree(
+        source,
+        &probe,
+        RootPointer {
+            bytenr: sb.chunk_root,
+            generation: Some(sb.chunk_root_generation),
+            level: Some(sb.chunk_root_level),
+        },
+        &mut |leaf| {
+            for item in leaf.items() {
+                if item.key.objectid == crate::chunk::objectid::DEV_ITEMS
+                    && item.key.key_type == crate::chunk::key_type::DEV_ITEM
+                {
+                    if let Some(data) = leaf.item_data(item) {
+                        if let Ok(dev) = crate::superblock::DevItem::parse(data) {
+                            entries.push((dev.devid, dev.total_bytes));
+                        }
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    entries.sort_by_key(|(id, _)| *id);
+    entries.dedup_by_key(|(id, _)| *id);
+    if entries.len() as u64 != sb.num_devices || entries.iter().any(|(_, len)| *len == 0) {
+        return None;
+    }
+    let total = entries
+        .iter()
+        .try_fold(0u64, |at, (_, len)| at.checked_add(*len))?;
+    if total != source.size_bytes() {
+        return None;
+    }
+    let mut map = DeviceMap::default();
+    let mut by_devid = BTreeMap::new();
+    let mut at = 0u64;
+    for (index, (id, len)) in entries.into_iter().enumerate() {
+        let span = Extent::new(at, len);
+        at = span.end()?;
+        map.devices
+            .push(DeviceSpan::new(format!("devid {id}"), span, true));
+        by_devid.insert(id, index as u32);
+    }
+    Some(LayoutDevices::new(map, by_devid))
+}
+
 impl BtrfsAdapter {
     /// Build the adapter for a source from whatever survives: the newest
     /// valid superblock copy, or one whose checksum fails; the chunk map
@@ -740,6 +905,12 @@ impl BtrfsAdapter {
     /// keeps nothing of it but plain data. With no superblock copy that
     /// decodes, every verb fails with `NoGeometry`.
     pub fn for_source(source: &dyn BlockRead) -> Self {
+        Self::for_source_with_devices(source, None)
+    }
+
+    /// [`Self::for_source`], with `devices` mapping the joined source's
+    /// Btrfs device ids to the device spans in it.
+    pub fn for_source_with_devices(source: &dyn BlockRead, devices: Option<LayoutDevices>) -> Self {
         let copies = superblock_copies(source);
         let Some(sb) = best_copy(&copies)
             .or_else(|| copies.iter().find(|c| c.superblock.is_some()))
@@ -757,7 +928,11 @@ impl BtrfsAdapter {
             .iter()
             .map(|d| ("chunk tree".to_string(), d.clone()))
             .collect();
-        let layout = Layout::new(&sb, scan.map.clone());
+        let devices = devices.or_else(|| infer_layout_devices(source, &sb, &scan.map));
+        let mut layout = Layout::new(&sb, scan.map.clone());
+        if let Some(devices) = devices {
+            layout = layout.with_devices(devices);
+        }
         let mut failed_root_trees = Vec::new();
         let mut root_tree = None;
         let mut trees: Vec<TreeRoot> = Vec::new();
@@ -1194,19 +1369,23 @@ impl SalvageAdapter for BtrfsAdapter {
             // record again: one candidate is enough.
             if found.is_consistent() {
                 if let Ok(primary) = layout.chunks.map(header.bytenr) {
-                    if primary.physical != found.physical {
-                        let mut first = vec![0u8; nodesize as usize];
-                        if source.read_at(primary.physical, &mut first).is_ok()
-                            && native::decode_block(
-                                &first,
-                                header.bytenr,
-                                &layout.geometry,
-                                native::Expect::default(),
-                            )
-                            .1
-                            .is_empty()
-                        {
-                            return ControlFlow::Continue(());
+                    if let Some(primary_at) =
+                        layout.joined_range(primary.devid, primary.physical, nodesize)
+                    {
+                        if primary_at != found.physical {
+                            let mut first = vec![0u8; nodesize as usize];
+                            if source.read_at(primary_at, &mut first).is_ok()
+                                && native::decode_block(
+                                    &first,
+                                    header.bytenr,
+                                    &layout.geometry,
+                                    native::Expect::default(),
+                                )
+                                .1
+                                .is_empty()
+                            {
+                                return ControlFlow::Continue(());
+                            }
                         }
                     }
                 }
@@ -1743,6 +1922,7 @@ mod tests {
                     sectorsize: NODESIZE,
                     devid: 1,
                     chunks,
+                    devices: None,
                 },
                 chunk_scan_rejected: Vec::new(),
                 system_array_tail: None,
@@ -1847,6 +2027,7 @@ mod block_location_tests {
                     sectorsize: NODESIZE,
                     devid: 1,
                     chunks,
+                    devices: None,
                 },
                 chunk_scan_rejected: Vec::new(),
                 system_array_tail: None,

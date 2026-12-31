@@ -37,5 +37,6 @@ pub use search::{object_items, search_range, SearchReport};
 pub use superblock::{best_copy, superblock_copies, CopyVerdict, SuperblockCopy};
 pub use tree::{
     decode_block, read_block, salvaged_from_bytes, walk_tree, BlockFault, CopyAttempt,
-    DamagedBlock, Expect, Layout, RootPointer, SalvagedBlock, SalvagedBody, WalkReport,
+    DamagedBlock, Expect, Layout, LayoutDevices, RootPointer, SalvagedBlock, SalvagedBody,
+    WalkReport,
 };

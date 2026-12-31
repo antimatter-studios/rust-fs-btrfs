@@ -48,7 +48,7 @@ the deprecated openers for that release, each file marked
 
 | Task | Shared API | Btrfs-specific API |
 |---|---|---|
-| Identify and open a source | `OpenVolume::probe`, `open`, `open_for_salvage` | `Filesystem::mount_pool` and `mount_pool_degraded` for direct pool access |
+| Identify and open a source | `OpenVolume::probe`, `open`, `open_for_salvage`, and `BtrfsVolume::open_with_devices` for a pool joined into a `JoinedSource` with its `DeviceMap` | `Filesystem::mount_pool` and `mount_pool_degraded` for direct pool access |
 | Inspect geometry and superblock evidence | `VolumeAPI::geometry`, `superblock`, `superblocks`, `support`, `health` | `salvage::superblock_copies` returns each copy's verdict and any decodable data. `SuperblockCopy::backups_newest_first` lists recorded backup roots. |
 | Inspect structures and get a salvage adapter | `PrimitiveAPI::structures`, `source`, `adapter` | `salvage::build_chunk_map` preserves usable mappings and reports rejected chunk items. `root_tree_candidates` and `read_root_items` expose current and older tree roots. |
 | Read tree blocks past damage | `PrimitiveAPI::adapter` and the adapter's damage reporting | `salvage::read_block`, `walk_tree`, `search_range`, and `scan_tree_blocks` retain available data and record faults. |

@@ -13,10 +13,26 @@ use crate::btree::{
 };
 use crate::chunk::ChunkMap;
 use crate::superblock::{Superblock, CSUM_SIZE, MAX_LEVEL};
+use fs_core::layers::DeviceMap;
 use fs_core::BlockRead;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::ControlFlow;
+
+/// The devices of a multi-device volume: where each one's bytes are in
+/// the joined source, and its Btrfs device id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutDevices {
+    pub map: DeviceMap,
+    /// Btrfs device id to its index in [`DeviceMap::devices`].
+    pub by_devid: BTreeMap<u64, u32>,
+}
+
+impl LayoutDevices {
+    pub fn new(map: DeviceMap, by_devid: BTreeMap<u64, u32>) -> Self {
+        Self { map, by_devid }
+    }
+}
 
 /// What salvage knows about a volume's layout: plain data, no device.
 ///
@@ -34,6 +50,9 @@ pub struct Layout {
     pub devid: u64,
     /// Logical to physical translation.
     pub chunks: ChunkMap,
+    /// The joined devices of a multi-device volume; `None` for a single
+    /// device, where the source is that device's own bytes.
+    pub devices: Option<LayoutDevices>,
 }
 
 impl Layout {
@@ -44,7 +63,49 @@ impl Layout {
             sectorsize: superblock.sectorsize,
             devid: superblock.dev_item.devid,
             chunks,
+            devices: None,
         }
+    }
+
+    /// Give the layout the joined devices of a multi-device volume.
+    pub fn with_devices(mut self, devices: LayoutDevices) -> Self {
+        self.devices = Some(devices);
+        self
+    }
+
+    /// The joined-source offset of `length` bytes at `physical` on
+    /// device `devid`. `None` when there is no such device or the range
+    /// leaves the device's declared length.
+    pub fn joined_range(&self, devid: u64, physical: u64, length: u64) -> Option<u64> {
+        let Some(devices) = &self.devices else {
+            return (devid == self.devid).then_some(physical);
+        };
+        let index = *devices.by_devid.get(&devid)?;
+        let span = devices.map.devices.get(usize::try_from(index).ok()?)?.span;
+        let end = physical.checked_add(length)?;
+        if end > span.length {
+            return None;
+        }
+        span.offset.checked_add(physical)
+    }
+
+    /// Which device holds joined-source byte `offset`: its Btrfs device id
+    /// and the byte counted from that device's start.
+    pub fn device_at(&self, offset: u64) -> Option<(u64, u64)> {
+        let Some(devices) = &self.devices else {
+            return Some((self.devid, offset));
+        };
+        for (index, span) in devices.map.devices.iter().enumerate() {
+            let end = span.span.end()?;
+            if offset >= span.span.offset && offset < end {
+                let devid = devices
+                    .by_devid
+                    .iter()
+                    .find_map(|(&devid, &at)| (at as usize == index).then_some(devid))?;
+                return Some((devid, offset - span.span.offset));
+            }
+        }
+        None
     }
 
     /// How many copies of `logical` the volume keeps; 0 when no chunk
@@ -69,14 +130,24 @@ impl Layout {
                 .chunks
                 .map_mirror(at, mirror)
                 .map_err(|_| BlockFault::Unmapped)?;
-            if mapping.devid != self.devid {
-                return Err(BlockFault::OtherDevice {
-                    devid: mapping.devid,
-                });
-            }
             let take = (buf.len() - done).min(mapping.len.max(1) as usize);
+            let physical = match &self.devices {
+                Some(_) => self
+                    .joined_range(mapping.devid, mapping.physical, take as u64)
+                    .ok_or(BlockFault::OtherDevice {
+                        devid: mapping.devid,
+                    })?,
+                None => {
+                    if mapping.devid != self.devid {
+                        return Err(BlockFault::OtherDevice {
+                            devid: mapping.devid,
+                        });
+                    }
+                    mapping.physical
+                }
+            };
             source
-                .read_at(mapping.physical, &mut buf[done..done + take])
+                .read_at(physical, &mut buf[done..done + take])
                 .map_err(|error| BlockFault::Unreadable(error.to_string()))?;
             done += take;
         }
@@ -100,15 +171,25 @@ impl Layout {
                 .chunks
                 .map_mirror(logical + done, mirror)
                 .map_err(|_| BlockFault::Unmapped)?;
-            if mapping.devid != self.devid {
-                return Err(BlockFault::OtherDevice {
-                    devid: mapping.devid,
-                });
-            }
             let take = (length - done).min(mapping.len.max(1));
+            let physical = match &self.devices {
+                Some(_) => self
+                    .joined_range(mapping.devid, mapping.physical, take)
+                    .ok_or(BlockFault::OtherDevice {
+                        devid: mapping.devid,
+                    })?,
+                None => {
+                    if mapping.devid != self.devid {
+                        return Err(BlockFault::OtherDevice {
+                            devid: mapping.devid,
+                        });
+                    }
+                    mapping.physical
+                }
+            };
             match runs.last_mut() {
-                Some(last) if last.0 + last.1 == mapping.physical => last.1 += take,
-                _ => runs.push((mapping.physical, take)),
+                Some(last) if last.0 + last.1 == physical => last.1 += take,
+                _ => runs.push((physical, take)),
             }
             done += take;
         }

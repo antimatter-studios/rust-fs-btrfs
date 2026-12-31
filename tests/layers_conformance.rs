@@ -380,3 +380,39 @@ fn a_file_spanning_two_devices_is_rebuilt_from_its_walk() {
         .expect("big.bin digest");
     assert_eq!(sha256_hex(&output), digest);
 }
+
+/// The two-device volume opens through the layers, reports both devices in
+/// the joined source's map, and reads the kernel-written file.
+#[test]
+fn a_two_device_volume_joins_the_pool_and_reads_its_file() {
+    use fs_core::layers::{Extent, FileAPI, PrimitiveAPI};
+
+    let a = fixture("btrfs-pool-a.img");
+    let b = fixture("btrfs-pool-b.img");
+    let volume = BtrfsVolume::open_with_devices(
+        FileDevice::open(&a).unwrap(),
+        vec![FileDevice::open(&b).unwrap()],
+    )
+    .expect("open the two-device volume");
+    let map = volume.devices();
+    assert_eq!(map.devices.len(), 2);
+    assert_eq!(map.devices[0].name, "devid 1");
+    assert_eq!(map.devices[1].name, "devid 2");
+    let device_len = 512u64 << 20;
+    assert_eq!(map.devices[0].span, Extent::new(0, device_len));
+    assert_eq!(map.devices[1].span, Extent::new(device_len, device_len));
+    assert_eq!(volume.source().size_bytes(), 2 * device_len);
+
+    let file = volume.lookup("/big.bin").expect("big.bin");
+    let mut bytes = Vec::new();
+    volume.copy_to(&file, &mut bytes).unwrap();
+    let manifest = std::fs::read_to_string(fixture("btrfs-pool.manifest")).unwrap();
+    let digest = manifest
+        .lines()
+        .find_map(|line| {
+            let mut parts = line.split('\t');
+            (parts.next()? == "/big.bin").then(|| parts.nth(1).map(str::to_owned))?
+        })
+        .expect("big.bin digest");
+    assert_eq!(sha256_hex(&bytes), digest);
+}
