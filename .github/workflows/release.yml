@@ -90,8 +90,12 @@ jobs:
   # prefix [package.metadata.package-cli] in Cargo.toml declares and checks
   # it, and runs the packaged tools' --version before anything is attached;
   # then one job attests every tarball and attaches them to the release
-  # `publish` made. The linux-arm64 leg arrived in core v0.6.0
-  # (rust-fs-core#618); the pin below is v0.7.1.
+  # `publish` made as a draft. The linux-arm64 leg arrived in core v0.6.0
+  # (rust-fs-core#618); the pin below is v0.8.0, which carries the `crate`
+  # input (rust-fs-core#675). The release is created as a draft with its
+  # .crate by `publish` (rust-fs-core#674, #675); release-cli's attach job
+  # refuses to publish it until it holds that crate and every tool, so it
+  # never becomes latest before the tools are attached.
   # The tarballs keep their names, rust-fs-btrfs-<version>-<platform>.tar.gz,
   # and their layout. The `cli` job in ci.yml runs the same packaging on
   # every pull request, so a release is not the first time it is put
@@ -115,7 +119,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@194332d50feb9b2ae540457b46c7a7d0cd8065ae # v0.7.1
+    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@95594bd352781e0429f8bf0a969a9d3f6b7147be # v0.8.0
     with:
       core-ref: latest
       toolchain: 1.95.0
@@ -123,6 +127,11 @@ jobs:
       # tarballs (rust-fs-core#618); ci.yml's cli-windows jobs run the CLI
       # suite against the same two zips.
       windows: true
+      # The release is created as a draft with its .crate by `publish`
+      # (rust-fs-core#674, #675); release-cli's attach job refuses to publish
+      # it until it holds that crate and every tool, so it never becomes
+      # latest before the tools are attached.
+      crate: true
 
   publish-gate:
     needs: [verify-tag, ci]
@@ -139,10 +148,10 @@ jobs:
     needs: [verify-tag, ci, publish-gate]
     runs-on: ${{ needs.publish-gate.outputs.runner }}
     environment: release
-    # The only job with any write grant, because it is the only one that
-    # needs one: an OIDC token for crates.io trusted publishing and for
-    # signing the attestation, the attestation store, and the release the
-    # .crate is attached to.
+    # This job creates the release as a draft and attaches its .crate, so it
+    # holds `contents: write` beside its OIDC token for crates.io trusted
+    # publishing and its attestation store grant. The `cli` job holds the
+    # same release grant to attach the tools and publish the completed draft.
     permissions:
       id-token: write
       attestations: write
@@ -262,7 +271,12 @@ jobs:
         with:
           tag: ${{ github.ref_name }}
           output-file: ${{ runner.temp }}/release-notes.md
-      - name: attach the crate to the GitHub release
+      # A DRAFT, SO ONLY release-cli PUBLISHES IT (rust-fs-core#674, #675).
+      # A public release is what an install from latest gets, so the release
+      # stays a draft until release-cli's attach job has uploaded every tool
+      # and checked the assets back from GitHub. `cli` passes `crate: true`,
+      # so that job refuses to publish until this crate is attached too.
+      - name: attach the crate to a draft GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -272,7 +286,8 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$GITHUB_REF_NAME" target/package/*.crate --clobber
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
