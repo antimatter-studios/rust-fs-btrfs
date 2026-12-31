@@ -1,0 +1,27 @@
+name: live-check-artifact-refusal
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/live-check-artifact-refusal.yml
+
+permissions:
+  contents: read
+
+jobs:
+  refusal:
+    runs-on: homelab-linux-x64
+    timeout-minutes: 10
+    steps:
+      - name: A passing test step
+        run: |
+          echo "tests passed"
+          sleep 25
+      - name: Keep a live artifact
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
+        with:
+          name: live-refusal-check
+          path: .github/workflows/live-check-artifact-refusal.yml
+          if-no-files-found: error
+          retention-days: 1
+          wait-seconds: 120
