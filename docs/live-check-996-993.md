@@ -1,0 +1,3 @@
+# Live check for #996 and #993
+
+Temporary documentation-only pull request used to observe the superseded-run ci-ok condition and a brief artifact-service refusal on a live job.
