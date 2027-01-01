@@ -50,9 +50,6 @@ pub struct Layout {
     pub devid: u64,
     /// Logical to physical translation.
     pub chunks: ChunkMap,
-    /// The joined devices of a multi-device volume; `None` for a single
-    /// device, where the source is that device's own bytes.
-    pub devices: Option<LayoutDevices>,
 }
 
 impl Layout {
@@ -63,13 +60,12 @@ impl Layout {
             sectorsize: superblock.sectorsize,
             devid: superblock.dev_item.devid,
             chunks,
-            devices: None,
         }
     }
 
     /// Give the layout the joined devices of a multi-device volume.
     pub fn with_devices(mut self, devices: LayoutDevices) -> Self {
-        self.devices = Some(devices);
+        self.chunks.set_devices(devices);
         self
     }
 
@@ -77,7 +73,7 @@ impl Layout {
     /// device `devid`. `None` when there is no such device or the range
     /// leaves the device's declared length.
     pub fn joined_range(&self, devid: u64, physical: u64, length: u64) -> Option<u64> {
-        let Some(devices) = &self.devices else {
+        let Some(devices) = self.chunks.devices() else {
             return (devid == self.devid).then_some(physical);
         };
         let index = *devices.by_devid.get(&devid)?;
@@ -92,7 +88,7 @@ impl Layout {
     /// Which device holds joined-source byte `offset`: its Btrfs device id
     /// and the byte counted from that device's start.
     pub fn device_at(&self, offset: u64) -> Option<(u64, u64)> {
-        let Some(devices) = &self.devices else {
+        let Some(devices) = self.chunks.devices() else {
             return Some((self.devid, offset));
         };
         for (index, span) in devices.map.devices.iter().enumerate() {
@@ -131,7 +127,7 @@ impl Layout {
                 .map_mirror(at, mirror)
                 .map_err(|_| BlockFault::Unmapped)?;
             let take = (buf.len() - done).min(mapping.len.max(1) as usize);
-            let physical = match &self.devices {
+            let physical = match self.chunks.devices() {
                 Some(_) => self
                     .joined_range(mapping.devid, mapping.physical, take as u64)
                     .ok_or(BlockFault::OtherDevice {
@@ -172,7 +168,7 @@ impl Layout {
                 .map_mirror(logical + done, mirror)
                 .map_err(|_| BlockFault::Unmapped)?;
             let take = (length - done).min(mapping.len.max(1));
-            let physical = match &self.devices {
+            let physical = match self.chunks.devices() {
                 Some(_) => self
                     .joined_range(mapping.devid, mapping.physical, take)
                     .ok_or(BlockFault::OtherDevice {

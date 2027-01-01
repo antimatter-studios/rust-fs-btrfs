@@ -353,7 +353,6 @@ mod tests {
             sectorsize: NODESIZE,
             devid: 1,
             chunks,
-            devices: None,
         };
         let root = RootPointer {
             bytenr: ROOT,
