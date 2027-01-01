@@ -763,6 +763,10 @@ pub struct ParityRead {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChunkMap {
     chunks: Vec<Chunk>,
+    /// The joined devices of a multi-device volume when this map is the one
+    /// a salvage [`Layout`](crate::salvage::Layout) reads through; `None`
+    /// for a single-device map.
+    devices: Option<crate::salvage::LayoutDevices>,
 }
 
 /// `array`, a superblock's `sys_chunk_array`, without the entry of the
@@ -860,6 +864,14 @@ impl ChunkMap {
     /// An empty map.
     pub fn new() -> Self {
         ChunkMap::default()
+    }
+
+    pub(crate) fn set_devices(&mut self, devices: crate::salvage::LayoutDevices) {
+        self.devices = Some(devices);
+    }
+
+    pub(crate) fn devices(&self) -> Option<&crate::salvage::LayoutDevices> {
+        self.devices.as_ref()
     }
 
     /// Build the bootstrap map from a superblock's system chunk array.

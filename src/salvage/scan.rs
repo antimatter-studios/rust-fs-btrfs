@@ -53,6 +53,7 @@ pub struct ScanSummary {
 /// stripes each hold a whole copy of it (single, DUP, RAID1). Striped
 /// profiles are not inverted.
 pub fn physical_to_logical(layout: &Layout, physical: u64) -> Option<u64> {
+    let (devid, local) = layout.device_at(physical)?;
     layout.chunks.chunks().iter().find_map(|chunk| {
         let whole_copies = matches!(
             chunk.profile().ok()?,
@@ -66,10 +67,10 @@ pub fn physical_to_logical(layout: &Layout, physical: u64) -> Option<u64> {
             return None;
         }
         chunk.stripes.iter().find_map(|stripe| {
-            (stripe.devid == layout.devid
-                && physical >= stripe.offset
-                && physical - stripe.offset < chunk.length)
-                .then(|| chunk.logical + (physical - stripe.offset))
+            (stripe.devid == devid
+                && local >= stripe.offset
+                && local - stripe.offset < chunk.length)
+                .then(|| chunk.logical + (local - stripe.offset))
         })
     })
 }
@@ -94,8 +95,11 @@ pub fn metadata_ranges(layout: &Layout) -> Vec<(u64, u64)> {
             chunk
                 .stripes
                 .iter()
-                .filter(|stripe| stripe.devid == layout.devid)
-                .map(move |stripe| (stripe.offset, per_stripe))
+                .filter_map(move |stripe| {
+                    layout
+                        .joined_range(stripe.devid, stripe.offset, per_stripe)
+                        .map(|offset| (offset, per_stripe))
+                })
                 .collect::<Vec<_>>()
         })
         .collect();
